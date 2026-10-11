@@ -53,12 +53,14 @@ class PlaybookRunner:
         self.dual_observer = dual_observer or DualChannelObserver(parser=self.parser)
 
     def _interpolate(self, template: str, params: Dict[str, Any]) -> str:
-        """Replaces {param} placeholders in strings, normalizing file paths on Windows."""
+        """Replaces {param} placeholders in strings, normalizing file paths on Windows while preserving URLs."""
         import os
         result = template
         for k, v in params.items():
             val_str = str(v)
-            if os.name == "nt" and ("/" in val_str or "\\" in val_str or k in ("path", "file")):
+            # Never treat web URLs or URIs as Windows filesystem paths
+            is_url = val_str.startswith(("http://", "https://", "ftp://", "file://", "about:", "chrome:")) or "://" in val_str
+            if not is_url and os.name == "nt" and ("/" in val_str or "\\" in val_str or k in ("path", "file")):
                 try:
                     from pathlib import Path
                     p = Path(val_str)
@@ -358,3 +360,29 @@ class PlaybookRunner:
             return True
 
         return False
+
+    @staticmethod
+    def format_result(res: Dict[str, Any]) -> str:
+        """Formats the recipe execution result into human-readable summary text."""
+        recipe_id = res.get("recipe", "unknown")
+        if res.get("status") != "ok":
+            err_msg = f"[RECIPE FAILED]: {res.get('error')} (Completed {res.get('steps_completed')}/{res.get('total_steps')} steps)"
+            if res.get("recording_path"):
+                err_msg += f"\nVisual Proof (Failed): {res.get('recording_path')}"
+            return err_msg
+
+        out_lines = [
+            f"[RECIPE SUCCESS: {recipe_id}]",
+            f"Completed {res.get('steps_completed')}/{res.get('total_steps')} steps in {res.get('duration_ms')}ms.",
+            f"State: {res.get('initial_state')} -> {res.get('final_state')}",
+            f"Active Window: {res.get('window')}",
+        ]
+        if res.get("pinned_hwnd"):
+            out_lines.append(f"Pinned HWND: {res.get('pinned_hwnd')}")
+        if res.get("recording_path"):
+            out_lines.append(f"Visual Proof: {res.get('recording_path')}")
+        if res.get("artifacts"):
+            out_lines.append(f"Extracted Artifacts: {json.dumps(res.get('artifacts'), indent=2)}")
+
+        return "\n".join(out_lines)
+

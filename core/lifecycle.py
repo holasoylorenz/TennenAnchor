@@ -57,7 +57,7 @@ class AppLifecycleBroker:
         user32.IsWindowVisible.argtypes = [wintypes.HWND]
 
         candidates_by_title: List[int] = []
-        candidates_by_proc: List[int] = []
+        candidates_by_proc: List[tuple] = []
 
         def callback(hwnd: int, lparam: int) -> bool:
             if not user32.IsWindowVisible(hwnd):
@@ -65,7 +65,9 @@ class AppLifecycleBroker:
 
             rect = wintypes.RECT()
             user32.GetWindowRect(hwnd, ctypes.byref(rect))
-            if (rect.right - rect.left) <= 100 or (rect.bottom - rect.top) <= 100:
+            w = rect.right - rect.left
+            h = rect.bottom - rect.top
+            if w <= 100 or h <= 100:
                 return True
 
             # Check window title
@@ -84,7 +86,7 @@ class AppLifecycleBroker:
                 try:
                     pname = psutil.Process(pid.value).name().lower()
                     if any(pat in pname for pat in patterns):
-                        candidates_by_proc.append(hwnd)
+                        candidates_by_proc.append((hwnd, w * h, title))
                         return True
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
@@ -96,15 +98,24 @@ class AppLifecycleBroker:
 
             # Fallback: check window title
             if app_name_lower in title or app_id_lower in title:
-                candidates_by_title.append(hwnd)
+                candidates_by_title.append((hwnd, w * h, title))
 
             return True
 
         user32.EnumWindows(WNDENUMPROC(callback), 0)
         if candidates_by_proc:
-            return candidates_by_proc[0]
+            # Sort by: title match priority first, then window area descending
+            candidates_by_proc.sort(
+                key=lambda item: (
+                    1 if (app_name_lower in item[2] or app_id_lower in item[2]) else 0,
+                    item[1],
+                ),
+                reverse=True,
+            )
+            return candidates_by_proc[0][0]
         if candidates_by_title:
-            return candidates_by_title[0]
+            candidates_by_title.sort(key=lambda item: item[1], reverse=True)
+            return candidates_by_title[0][0]
         return None
 
     def resolve_executable_path(self, profile: AppProfile) -> Optional[Path]:

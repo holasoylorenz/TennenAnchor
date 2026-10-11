@@ -377,3 +377,35 @@ class CircuitLinter:
             "collisions": collisions,
             "directives_count": len(directives),
         }
+
+
+def format_lint_report(res: Dict[str, Any]) -> str:
+    """Formats a CircuitLinter result dictionary into a human- and agent-readable summary string."""
+    if res.get("status") == "error":
+        return f"Error: {res.get('error')}"
+
+    file_name = Path(res.get("file", "schematic.asc")).name
+    score = res.get("quality_score", 0)
+    clean = res.get("is_clean", False)
+    unconn = res.get("unconnected_pins", [])
+    colls = res.get("collisions", [])
+
+    lines = [
+        f"[CIRCUIT LINT REPORT: {file_name}]",
+        f"Quality Score : {score}/100",
+        f"Cleanliness   : {'PASSED (Clean, 0 Floating Pins)' if clean else 'FAILED (Design Rule Violations)'}",
+        f"Components    : {res.get('components_count', 0)}",
+        f"Wires         : {res.get('wires_count', 0)} segments",
+        f"Total Pins    : {res.get('total_pins', 0)}",
+    ]
+    if unconn:
+        lines.append("\nUnconnected / Floating Pins:")
+        for u in unconn:
+            lines.append(f"  - {u['component']} pin '{u['pin']}' at {u['location']}")
+    if colls:
+        lines.append("\nComponent Collisions (Overlaps):")
+        for c in colls:
+            lines.append(f"  - {c['component1']} overlaps {c['component2']}")
+
+    return "\n".join(lines)
+

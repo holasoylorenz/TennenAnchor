@@ -80,3 +80,85 @@ def test_profile_registry_discovery():
     assert ltspice is not None
     assert "empty_workspace" in ltspice.states
     assert "open_schematic" in ltspice.recipes
+
+
+def test_recipe_parameter_normalization_and_equality():
+    """Verifies that AppRecipe normalizes strings and dicts into RecipeParameter objects with equality."""
+    # From string list
+    recipe_str = AppRecipe.from_dict({
+        "recipe_id": "r_str",
+        "name": "R Str",
+        "parameters": ["file_path", "delay"],
+        "steps": []
+    })
+    assert recipe_str.parameter_names == ["file_path", "delay"]
+    assert "file_path" in recipe_str.parameters
+    assert recipe_str.parameters[0] == "file_path"
+    assert str(recipe_str.parameters[0]) == "file_path"
+
+    # From dict list (rich schema)
+    recipe_dict = AppRecipe.from_dict({
+        "recipe_id": "r_dict",
+        "name": "R Dict",
+        "parameters": [
+            {"name": "url", "type": "string", "required": True, "description": "Target URL"},
+            {"name": "timeout", "type": "number", "required": False}
+        ],
+        "steps": []
+    })
+    assert recipe_dict.parameter_names == ["url", "timeout"]
+    assert recipe_dict.parameters[0].name == "url"
+    assert recipe_dict.parameters[0].description == "Target URL"
+    assert recipe_dict.parameters[1].required is False
+    assert "url" in recipe_dict.parameters
+    assert recipe_dict.parameters[0] == "url"
+
+
+def test_modal_barrier_states_in_integrity_check():
+    """Verifies that modal barrier states (is_modal=True) are excluded from dead-end/orphan warnings."""
+    pred = AppPredicate(min_controls=1)
+    profile = AppProfile(
+        app_id="modal_app",
+        name="Modal App",
+        states={
+            "main": AppState("main", "Main", "", pred, available_recipes=["open_prompt"]),
+            "prompt_dialog": AppState("prompt_dialog", "Prompt Dialog", "", pred, available_recipes=[], is_modal=True),
+        },
+        recipes={
+            "open_prompt": AppRecipe("open_prompt", "Open Prompt", "", parameters=[], initial_state="main", expected_final_state="prompt_dialog"),
+        }
+    )
+    report = profile.verify_graph_integrity()
+    assert report["valid"] is True
+    # Even though prompt_dialog has 0 available recipes and 0 out-degree, it is tagged modal and thus not a dead end
+    assert "prompt_dialog" not in report["dead_ends"]
+    assert len(report["orphan_states"]) == 0
+
+
+def test_step_parameter_linting_in_integrity_check():
+    """Verifies that verify_graph_integrity catches step template variables missing from recipe declarations."""
+    pred = AppPredicate(min_controls=1)
+    profile = AppProfile(
+        app_id="lint_app",
+        name="Lint App",
+        states={
+            "s1": AppState("s1", "S1", "", pred, available_recipes=["test_recipe"]),
+        },
+        recipes={
+            "test_recipe": AppRecipe(
+                "test_recipe",
+                "Test Recipe",
+                "",
+                parameters=["declared_param"],
+                steps=[
+                    RecipeStep(action="type", text="Hello {declared_param}!"),
+                    RecipeStep(action="type", text="Unreferenced {secret_token}!"),
+                ]
+            )
+        }
+    )
+    report = profile.verify_graph_integrity()
+    assert report["valid"] is False
+    assert len(report["undeclared_parameters"]) == 1
+    assert "secret_token" in report["undeclared_parameters"][0]
+

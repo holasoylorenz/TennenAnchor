@@ -11,7 +11,8 @@ import logging
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
+
 
 logger = logging.getLogger("desktop_harness.app_ast")
 
@@ -86,6 +87,7 @@ class AppState:
     available_recipes: List[str] = field(default_factory=list)
     confidence: float = 1.0
     observation_signature: Optional[Dict[str, Any]] = None
+    is_modal: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         d = {
@@ -96,6 +98,8 @@ class AppState:
             "available_recipes": self.available_recipes,
             "confidence": self.confidence,
         }
+        if self.is_modal:
+            d["is_modal"] = True
         if self.observation_signature:
             d["observation_signature"] = self.observation_signature
         return d
@@ -110,6 +114,7 @@ class AppState:
             available_recipes=data.get("available_recipes", []),
             confidence=float(data.get("confidence", 1.0)),
             observation_signature=data.get("observation_signature"),
+            is_modal=bool(data.get("is_modal", False)),
         )
 
 
@@ -143,12 +148,58 @@ class RecipeStep:
 
 
 @dataclass
+class RecipeParameter:
+    """Declared parameter for an AppRecipe macro."""
+    name: str
+    type: str = "string"
+    required: bool = True
+    description: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = {"name": self.name, "type": self.type, "required": self.required}
+        if self.description:
+            d["description"] = self.description
+        return d
+
+    def __str__(self) -> str:
+        return self.name
+
+    def __repr__(self) -> str:
+        return f"RecipeParameter('{self.name}', type='{self.type}')"
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, str):
+            return self.name == other
+        if isinstance(other, RecipeParameter):
+            return self.name == other.name and self.type == other.type and self.required == other.required
+        return False
+
+    def __hash__(self) -> int:
+        return hash(self.name)
+
+    @classmethod
+    def from_any(cls, item: Any) -> RecipeParameter:
+        if isinstance(item, str):
+            return cls(name=item)
+        elif isinstance(item, dict):
+            return cls(
+                name=item.get("name", ""),
+                type=item.get("type", "string"),
+                required=item.get("required", True),
+                description=item.get("description", ""),
+            )
+        elif isinstance(item, RecipeParameter):
+            return item
+        return cls(name=str(item))
+
+
+@dataclass
 class AppRecipe:
     """Parameterized composite macro recipe transitioning an application between states."""
     recipe_id: str
     name: str
     description: str
-    parameters: List[str] = field(default_factory=list)
+    parameters: List[RecipeParameter] = field(default_factory=list)
     initial_state: Optional[str] = None
     expected_final_state: Optional[str] = None
     steps: List[RecipeStep] = field(default_factory=list)
@@ -157,12 +208,20 @@ class AppRecipe:
     failure_policy: str = "recover_via_ledger"  # abort, retry, recover_via_ledger
     artifact_postconditions: Optional[Dict[str, Any]] = None
 
+    def __post_init__(self) -> None:
+        if self.parameters:
+            self.parameters = [RecipeParameter.from_any(p) for p in self.parameters]
+
+    @property
+    def parameter_names(self) -> List[str]:
+        return [p.name for p in self.parameters]
+
     def to_dict(self) -> Dict[str, Any]:
         d = {
             "recipe_id": self.recipe_id,
             "name": self.name,
             "description": self.description,
-            "parameters": self.parameters,
+            "parameters": [p.to_dict() for p in self.parameters],
             "initial_state": self.initial_state,
             "expected_final_state": self.expected_final_state,
             "precondition": self.precondition,
@@ -176,11 +235,12 @@ class AppRecipe:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> AppRecipe:
+        raw_params = data.get("parameters", [])
         return cls(
             recipe_id=data["recipe_id"],
             name=data.get("name", data["recipe_id"]),
             description=data.get("description", ""),
-            parameters=data.get("parameters", []),
+            parameters=[RecipeParameter.from_any(p) for p in raw_params],
             initial_state=data.get("initial_state"),
             expected_final_state=data.get("expected_final_state"),
             precondition=data.get("precondition"),
@@ -208,6 +268,118 @@ class AppProfile:
             if state.predicate.evaluate(window_name, elements):
                 return state_id
         return None
+
+    def find_transition_path(self, from_state: str, to_state: str) -> Optional[List[str]]:
+        """
+        Computes the shortest macro recipe sequence to transition the application
+        from `from_state` to `to_state` using Breadth-First Search over the App-AST state graph.
+        Returns a list of recipe_ids, or None if no transition path exists.
+        """
+        if from_state == to_state:
+            return []
+
+        if from_state not in self.states or to_state not in self.states:
+            return None
+
+        # Build adjacency list: node -> list of (neighbor, recipe_id)
+        adj: Dict[str, List[Tuple[str, str]]] = {s: [] for s in self.states}
+
+        for recipe_id, recipe in self.recipes.items():
+            init_s = recipe.initial_state
+            final_s = recipe.expected_final_state
+            if init_s and final_s and init_s in self.states and final_s in self.states:
+                adj[init_s].append((final_s, recipe_id))
+            elif not init_s and final_s and final_s in self.states:
+                # Can be invoked from any state that lists this recipe
+                for s_id, s_obj in self.states.items():
+                    if recipe_id in s_obj.available_recipes:
+                        adj[s_id].append((final_s, recipe_id))
+
+        # BFS queue: (current_state, path_of_recipe_ids)
+        queue: List[Tuple[str, List[str]]] = [(from_state, [])]
+        visited: Set[str] = {from_state}
+
+        while queue:
+            curr_state, path = queue.pop(0)
+            if curr_state == to_state:
+                return path
+
+            for neighbor, recipe_id in adj.get(curr_state, []):
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    queue.append((neighbor, path + [recipe_id]))
+
+        return None
+
+    def verify_graph_integrity(self) -> Dict[str, Any]:
+        """
+        Validates the mathematical graph structure of the App-AST profile.
+        Detects missing state references, dead ends, orphan states, and recipe parameter integrity.
+        """
+        issues: List[str] = []
+        missing_states: List[str] = []
+        missing_recipes: List[str] = []
+        orphan_states: List[str] = []
+        dead_ends: List[str] = []
+        undeclared_parameters: List[str] = []
+
+        in_degree: Dict[str, int] = {s: 0 for s in self.states}
+        out_degree: Dict[str, int] = {s: 0 for s in self.states}
+
+        # Check recipe state references & step parameter template variables
+        for r_id, r in self.recipes.items():
+            if r.initial_state and r.initial_state not in self.states:
+                missing_states.append(f"Recipe '{r_id}' initial_state '{r.initial_state}' not in states")
+            if r.expected_final_state and r.expected_final_state not in self.states:
+                missing_states.append(f"Recipe '{r_id}' expected_final_state '{r.expected_final_state}' not in states")
+
+            if r.initial_state in self.states and r.expected_final_state in self.states:
+                out_degree[r.initial_state] += 1
+                in_degree[r.expected_final_state] += 1
+
+            # Lint step parameter variables against declared parameters
+            declared = set(r.parameter_names)
+            for s_idx, step in enumerate(r.steps):
+                check_strs = [step.text or "", step.target or "", step.expected_state or ""]
+                if step.keys:
+                    check_strs.extend(step.keys)
+                for s in check_strs:
+                    for var in re.findall(r"\{([a-zA-Z0-9_]+)\}", s):
+                        if var not in declared:
+                            undeclared_parameters.append(
+                                f"Recipe '{r_id}' step {s_idx + 1} uses undeclared parameter '{{{var}}}'"
+                            )
+
+        # Check state recipe references
+        for s_id, s in self.states.items():
+            for r_id in s.available_recipes:
+                if r_id not in self.recipes:
+                    missing_recipes.append(f"State '{s_id}' references missing recipe '{r_id}'")
+
+            # Modal barrier states are prompt dialogs handled by interruption handler
+            if not s.is_modal:
+                if in_degree[s_id] == 0 and out_degree[s_id] == 0:
+                    orphan_states.append(s_id)
+                elif out_degree[s_id] == 0 and len(s.available_recipes) == 0:
+                    dead_ends.append(s_id)
+
+        valid = (
+            len(missing_states) == 0
+            and len(missing_recipes) == 0
+            and len(undeclared_parameters) == 0
+        )
+
+        return {
+            "valid": valid,
+            "app_id": self.app_id,
+            "states_count": len(self.states),
+            "recipes_count": len(self.recipes),
+            "missing_states": missing_states,
+            "missing_recipes": missing_recipes,
+            "orphan_states": orphan_states,
+            "dead_ends": dead_ends,
+            "undeclared_parameters": undeclared_parameters,
+        }
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -296,3 +468,34 @@ class ProfileRegistry:
         self._cache[profile.app_id.lower()] = profile
         logger.info("Saved AppProfile: %s -> %s", profile.app_id, target_file.name)
         return target_file
+
+    def format_catalog(self) -> str:
+        """Formats summary list of all registered App-AST profiles."""
+        self.reload()
+        apps = self.list_apps()
+        lines = [f"Registered App-AST Profiles ({len(apps)}):"]
+        for a in apps:
+            p = self.get(a)
+            if p:
+                lines.append(f"• {p.app_id} ({p.name}) - {len(p.states)} states, {len(p.recipes)} verified recipes")
+        lines.append("\nQuery specific app via app_query(app='<app_id>') for state tree and recipes.")
+        return "\n".join(lines)
+
+    def format_profile(self, app_id: str, tracker_report: Optional[str] = None) -> str:
+        """Formats detailed state tree, recipes, and optional friction report for an app."""
+        profile = self.get(app_id)
+        if not profile:
+            return f"Error: Application profile '{app_id}' not found. Available: {', '.join(self.list_apps())}"
+
+        payload = {
+            "app_id": profile.app_id,
+            "name": profile.name,
+            "states": {k: s.name for k, s in profile.states.items()},
+            "recipes": {k: f"{r.name} ({len(r.steps)} steps)" for k, r in profile.recipes.items()},
+            "domain_hints": profile.domain_hints,
+        }
+        out = f"[APP-AST PROFILE: {profile.name} ({profile.app_id})]\n{json.dumps(payload, indent=2)}"
+        if tracker_report:
+            out += f"\n\n{tracker_report}"
+        return out
+

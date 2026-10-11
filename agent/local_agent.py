@@ -1,20 +1,21 @@
 """
 Interactive Local Agent for TennenAnchor.
-Bridges local llama.cpp models (Gemma 2 2B / Llama 3.2 3B) directly to TennenAnchor MCP tools.
-Supports both interactive chat and one-shot goal execution with dual tool-call parsing (JSON & ACTION format).
+Bridges local llama-server models (Gemma 2 2B / Llama 3.2 3B) directly to TennenAnchor
+via the structured single-pass Method Orchestrator pattern (0 token bloat, resident VRAM execution).
 """
 
 from __future__ import annotations
 
-import ast
 import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 import urllib.error
 import urllib.request
 
@@ -22,7 +23,7 @@ HARNESS_ROOT = Path(__file__).resolve().parent.parent
 if str(HARNESS_ROOT) not in sys.path:
     sys.path.insert(0, str(HARNESS_ROOT))
 
-from mcp_server import TOOLS, process_json_rpc
+from agent.orchestrator import MethodOrchestrator
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("local_agent")
@@ -30,109 +31,138 @@ logger = logging.getLogger("local_agent")
 DEFAULT_SERVER_URL = "http://127.0.0.1:8080/v1/chat/completions"
 
 
-def format_mcp_tools_for_openai() -> List[Dict[str, Any]]:
-    """Translates TennenAnchor MCP tool definitions to OpenAI / llama-server function schemas."""
-    openai_tools = []
-    for tool in TOOLS:
-        openai_tools.append({
-            "type": "function",
-            "function": {
-                "name": tool["name"],
-                "description": tool["description"],
-                "parameters": tool.get("inputSchema", {}),
-            },
-        })
-    return openai_tools
+class LocalLlamaClient:
+    """
+    Local llama-server client implementing the Method-Style invocation interface.
+    Operates at $0.00 token cost with resident VRAM execution.
+    """
 
+    def __init__(
+        self,
+        api_url: str = DEFAULT_SERVER_URL,
+        model: Optional[str] = None,
+        timeout_sec: float = 60.0,
+    ) -> None:
+        self.api_url = api_url
+        self.model = model or "local-model"
+        self.timeout_sec = timeout_sec
+        self.last_usage: Dict[str, Any] = {}
 
-def parse_text_action(text: str) -> Optional[Tuple[str, Dict[str, Any]]]:
-    """Parses text-based action calls like: ACTION: tool_name(arg1=val1, arg2=val2)"""
-    m = re.search(r"ACTION:\s*([a-zA-Z0-9_]+)\s*\(", text)
-    if not m:
-        return None
-    tool_name = m.group(1).strip()
-    start_idx = m.end()
+    def is_configured(self) -> bool:
+        """Returns True if local llama-server is reachable."""
+        models_url = self.api_url.replace("/chat/completions", "/models")
+        try:
+            req = urllib.request.Request(models_url, headers={"User-Agent": "TennenAnchor/1.0"})
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                return resp.status == 200
+        except Exception:
+            return False
 
-    # Find matching closing parenthesis, respecting nested strings and brackets
-    paren_depth = 1
-    in_quote: Optional[str] = None
-    args_end = -1
-    for i in range(start_idx, len(text)):
-        ch = text[i]
-        if in_quote:
-            if ch == in_quote and text[i - 1] != "\\":
-                in_quote = None
-        else:
-            if ch in ('"', "'"):
-                in_quote = ch
-            elif ch in ("(", "[", "{"):
-                paren_depth += 1
-            elif ch in (")", "]", "}"):
-                paren_depth -= 1
-                if paren_depth == 0:
-                    args_end = i
-                    break
+    def call(
+        self,
+        messages: List[Dict[str, str]],
+        temperature: float = 0.1,
+        response_format: Optional[Dict[str, Any]] = None,
+        max_tokens: int = 512,
+    ) -> Dict[str, Any]:
+        """Queries local llama-server over standard OpenAI-compatible API."""
+        payload: Dict[str, Any] = {
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if response_format:
+            payload["response_format"] = response_format
 
-    if args_end == -1:
-        args_end = text.rfind(")")
-        if args_end <= start_idx:
-            return tool_name, {}
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.api_url,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
 
-    args_raw = text[start_idx:args_end].strip()
-    if not args_raw:
-        return tool_name, {}
+        usage = res.get("usage", {})
+        prompt_tok = usage.get("prompt_tokens", 0)
+        compl_tok = usage.get("completion_tokens", 0)
+        self.last_usage = {
+            "model": self.model,
+            "prompt_tokens": prompt_tok,
+            "completion_tokens": compl_tok,
+            "total_tokens": prompt_tok + compl_tok,
+            "estimated_cost_usd": 0.0,
+        }
 
-    # Try Python AST keyword parsing
-    try:
-        expr = ast.parse(f"call({args_raw})", mode="eval")
-        kwargs = {}
-        for kw in expr.body.keywords:  # type: ignore
-            kwargs[kw.arg] = ast.literal_eval(kw.value)
-        return tool_name, kwargs
-    except Exception:
-        pass
+        choices = res.get("choices", [])
+        if not choices:
+            raise RuntimeError("llama-server returned no choices.")
+        return choices[0].get("message", {})
 
-    # Fallback: JSON parsing
-    try:
-        return tool_name, json.loads(args_raw)
-    except Exception:
-        pass
-
-    return tool_name, {}
+    def plan_eda_goal(self, user_prompt: str) -> Dict[str, Any]:
+        """Single-pass circuit planning using resident local model weights."""
+        system_prompt = (
+            "You are an expert EDA Circuit Synthesis Planner for TennenAnchor.\n"
+            "Given a user's request, extract the target circuit topology, component parameters, "
+            "and execution strategy.\n"
+            "Supported circuit_type values:\n"
+            "- 'sallen_key_hpf' (high-pass filter: r1_kohm, r2_kohm, c1_nf, c2_nf)\n"
+            "- 'bandpass_filter' (bandpass: r1_kohm, r2_kohm, c1_nf, c2_nf)\n"
+            "- 'rc_filter' (low-pass filter: r_kohm, c_nf)\n"
+            "- 'buck_boost' (inverting converter: r_load_ohm, ind_uh, c_out_uf, v_in, duty_cycle)\n"
+            "- 'cmos_ota' (differential OTA: w_diff_um, l_diff_um, w_mirror_um, l_mirror_um, i_bias_ua)\n"
+            "- 'small_signal_ota' (Miller OTA: r_load_kohm, c_load_pf, c_comp_pf)\n"
+            "- 'voltage_reference' (bandgap/Zener reference)\n"
+            "- 'bjt_amplifier' (common-emitter amplifier)\n"
+            "- 'hierarchical_filter' (modular subcircuit filter)\n\n"
+            "Return a strictly valid JSON object matching this schema:\n"
+            "{\n"
+            '  "circuit_type": "<circuit_type>",\n'
+            '  "params": { "<key>": <numeric_value> },\n'
+            '  "output_path": "outputs/<name>.asc",\n'
+            '  "run_simulation": true,\n'
+            '  "plot_trace": "V(vout)",\n'
+            '  "reasoning": "<short 1-sentence design rationale>"\n'
+            "}"
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        resp = self.call(
+            messages=messages,
+            temperature=0.1,
+            response_format={"type": "json_object"},
+            max_tokens=512,
+        )
+        content = resp.get("content", "{}").strip()
+        if content.startswith("```"):
+            lines = content.splitlines()
+            if lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            content = "\n".join(lines).strip()
+        try:
+            return json.loads(content)
+        except json.JSONDecodeError:
+            m = re.search(r"(\{.*\})", content, re.DOTALL)
+            if m:
+                return json.loads(m.group(1))
+            raise
 
 
 class LocalMCPAgent:
-    """Turn-by-turn agent loop executing autonomous desktop actions via local llama-server."""
+    """Turn-by-turn agent executing autonomous desktop actions via local llama-server."""
 
     def __init__(self, api_url: str = DEFAULT_SERVER_URL):
         self.api_url = api_url
-        self.tools = format_mcp_tools_for_openai()
+        self.client = LocalLlamaClient(api_url=api_url)
+        self.orchestrator = MethodOrchestrator(client=self.client)
         self.system_prompt = (
             "You are TennenAnchor Local Agent, an autonomous desktop assistant running on Windows.\n"
-            "You have direct access to desktop tools:\n"
-            "- desktop_inspect(query=None, mode='summary'): inspect active foreground window controls\n"
-            "- desktop_act(action='click', coordinates={'x': ..., 'y': ...}): click or type\n"
-            "- desktop_step(action='click', ...): act and re-inspect\n"
-            "- app_execute_recipe(app='chrome', recipe='new_tab'): open new browser tab\n"
-            "- app_execute_recipe(app='chrome', recipe='navigate', params={'url': '...'}): browse to URL\n"
-            "- app_design_circuit(circuit_type='sallen_key_hpf'|'bandpass_filter'|'rc_filter'|'buck_boost'|'cmos_ota'|'small_signal_ota'|'voltage_reference'|'bjt_amplifier'|'hierarchical_filter', params={...}, output_path='outputs/name.asc'): synthesize schematic\n"
-            "- app_lint_circuit(path='outputs/name.asc'): validate schematic layout, check for unconnected pins and collisions\n"
-            "- app_execute_recipe(app='ltspice', recipe='open_schematic', params={'path': '...'}): load circuit\n"
-            "- app_execute_recipe(app='ltspice', recipe='run_simulation'): run SPICE simulation\n"
-            "- app_execute_recipe(app='ltspice', recipe='plot_trace', params={'trace': 'V(vout)'}): plot waveform trace\n"
-            "- app_record_struggle(app='ltspice', action='...', symptom='...', resolution='...'): log notes on failure/quirks\n"
-            "- app_query(app='ltspice'): query app states and recipes\n\n"
-            "INSTRUCTIONS:\n"
-            "1. When the user asks you to design, simulate, or inspect circuits/PC, call a tool immediately on Turn 1.\n"
-            "2. To perform an action, output:\n"
-            "ACTION: tool_name(argument=value)\n"
-            "Examples:\n"
-            "  ACTION: app_lint_circuit(path='outputs/rc_filter.asc')\n"
-            "  ACTION: app_design_circuit(circuit_type='rc_filter', params={'r_kohm': 10, 'c_nf': 100}, output_path='outputs/rc_filter.asc')\n"
-            "  ACTION: app_execute_recipe(app='ltspice', recipe='open_schematic', params={'path': 'outputs/rc_filter.asc'})\n"
-            "  ACTION: app_execute_recipe(app='ltspice', recipe='run_simulation')\n"
-            "3. After each step, observe the result. Take short notes on whether the step was a SUCCESS or FAILURE.\n"
-            "4. IMPORTANT: Once you have completed the request, output a short summary with your SUCCESS/FAILURE notes and state 'TASK COMPLETE: <reason>'.\n"
+            "You have direct access to desktop automation recipes for circuit design, DRC verification, and LTspice."
         )
 
     def check_connection(self) -> str:
@@ -144,24 +174,34 @@ class LocalMCPAgent:
                 data = json.loads(resp.read().decode("utf-8"))
                 models = data.get("data", []) or data.get("models", [])
                 if models:
-                    return models[0].get("id") or models[0].get("name", "local-model")
+                    name = models[0].get("id") or models[0].get("name", "local-model")
+                    self.client.model = name
+                    return name
                 return "local-model"
         except Exception as e:
             raise ConnectionError(f"Cannot connect to llama-server at {models_url}") from e
 
     def ensure_server_running(self) -> str:
         """Verifies or auto-launches llama-server with optimal CPU/GPU parameters for this PC."""
-        import subprocess
         try:
             return self.check_connection()
         except ConnectionError:
             pass
 
         print("[TennenAnchor] llama-server not detected on port 8080. Starting automatically...")
-        llama_exe = Path(r"C:\llama.cpp\llama-server.exe")
-        model_path = Path(r"C:\llama.cpp\models\gemma-4-E4B-it-Q4_K_M.gguf")
+        llama_exe_env = os.environ.get("LLAMA_SERVER_PATH")
+        model_path_env = os.environ.get("LLAMA_MODEL_PATH")
+        llama_exe = Path(llama_exe_env) if llama_exe_env else Path(r"C:\llama.cpp\llama-server.exe")
+        model_path = Path(model_path_env) if model_path_env else Path(r"C:\llama.cpp\models\gemma-4-E4B-it-Q4_K_M.gguf")
+
+        if not llama_exe.exists() and shutil.which("llama-server"):
+            llama_exe = Path(shutil.which("llama-server"))
+
         if not llama_exe.exists() or not model_path.exists():
-            raise FileNotFoundError(f"llama-server ({llama_exe}) or model ({model_path}) not found.")
+            raise FileNotFoundError(
+                f"llama-server ({llama_exe}) or model ({model_path}) not found. "
+                "Set LLAMA_SERVER_PATH and LLAMA_MODEL_PATH or ensure llama-server is installed."
+            )
 
         cmd = [
             str(llama_exe),
@@ -192,104 +232,19 @@ class LocalMCPAgent:
 
         raise TimeoutError("llama-server failed to initialize within 30 seconds.")
 
-    def execute_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
-        """Dispatches a tool call directly to TennenAnchor MCP processor."""
-        print(f"\n[TennenAnchor Action]: {tool_name}({arguments})")
-        req = {
-            "jsonrpc": "2.0",
-            "id": int(time.time() * 1000) % 100000,
-            "method": "tools/call",
-            "params": {
-                "name": tool_name,
-                "arguments": arguments,
-            },
-        }
-        res = process_json_rpc(req)
-        if not res or "result" not in res:
-            err = res.get("error", "No response from MCP") if res else "No response"
-            return json.dumps({"error": err})
-
-        content_blocks = res["result"].get("content", [])
-        text_outputs = [b.get("text", "") for b in content_blocks if b.get("type") == "text"]
-        result_text = "\n".join(text_outputs)
-        preview = result_text[:280] + ("..." if len(result_text) > 280 else "")
-        print(f"[Perception Result]:\n{preview}\n")
-        return result_text
-
-    def call_llm(self, messages: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Queries the local llama-server with lean text prompts (avoiding 2000-token JSON schema CPU bottleneck)."""
-        payload = {
-            "messages": messages,
-            "temperature": 0.1,
-            "max_tokens": 1024,
-        }
-        req = urllib.request.Request(
-            self.api_url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            return data["choices"][0]["message"]
-
-    def run_turn(self, user_text: str, conversation_history: List[Dict[str, Any]], max_steps: int = 30) -> None:
-        """Runs a user turn with iterative tool execution."""
-        conversation_history.append({"role": "user", "content": user_text})
-
-        for step in range(1, max_steps + 1):
-            print("[Model is thinking...]", end="\r", flush=True)
-            msg = self.call_llm(conversation_history)
-            print(" " * 30, end="\r")  # Clear thinking indicator
-
-            reasoning = (msg.get("reasoning_content") or "").strip()
-            if reasoning:
-                first_line = reasoning.split("\n")[0].strip()
-                print(f"[Gemma 4 Thought]: {first_line}")
-
-            content = (msg.get("content") or "").strip()
-            tool_calls = msg.get("tool_calls") or []
-
-            # Check for text-based ACTION if native tool_calls is empty
-            action_parsed = None
-            if not tool_calls and "ACTION:" in content:
-                action_parsed = parse_text_action(content)
-
-            if content:
-                # Remove raw action string from user display for clean output
-                clean_display = re.sub(r"ACTION:\s*[a-zA-Z0-9_]+\(.*?\)", "", content).strip()
-                if clean_display:
-                    print(f"\n[Agent]: {clean_display}")
-
-            conversation_history.append(msg)
-
-            # If no tools called, we're done with this turn
-            if not tool_calls and not action_parsed:
-                break
-
-            # Execute native tool calls
-            if tool_calls:
-                for tc in tool_calls:
-                    func = tc.get("function", {})
-                    t_name = func.get("name")
-                    t_args_raw = func.get("arguments", "{}")
-                    t_args = json.loads(t_args_raw) if isinstance(t_args_raw, str) else t_args_raw
-                    t_res = self.execute_tool(t_name, t_args)
-                    conversation_history.append({
-                        "role": "tool",
-                        "tool_call_id": tc.get("id", f"call_{int(time.time())}"),
-                        "name": t_name,
-                        "content": t_res,
-                    })
-
-            # Execute text-based ACTION
-            elif action_parsed:
-                t_name, t_args = action_parsed
-                t_res = self.execute_tool(t_name, t_args)
-                conversation_history.append({
-                    "role": "user",
-                    "content": f"[Observation from {t_name}]:\n{t_res}\nPlease explain what you found or take the next action.",
-                })
+    def run_turn(
+        self,
+        user_text: str,
+        conversation_history: Optional[List[Dict[str, Any]]] = None,
+        max_steps: int = 30,
+    ) -> Dict[str, Any]:
+        """Runs a user request via the single-pass Method Orchestrator pattern."""
+        if conversation_history is not None:
+            conversation_history.append({"role": "user", "content": user_text})
+        res = self.orchestrator.run_goal(user_text)
+        if conversation_history is not None:
+            conversation_history.append({"role": "assistant", "content": f"Execution status: {res.get('status')}"})
+        return res
 
 
 def main() -> None:
@@ -301,22 +256,16 @@ def main() -> None:
         return
 
     print("=" * 65)
-    print(f"  TennenAnchor Local Agent - Connected to llama-server")
-    print(f"  Active Model: {model_name}")
-    print(f"  Tools: desktop_inspect, desktop_act, app_execute_recipe ...")
+    print("  TennenAnchor Local Agent - Method Orchestrator Mode")
+    print(f"  Active Model: {model_name} (0 Token Bloat / Resident VRAM)")
     print("=" * 65)
-    print("Type your request below (or 'exit' to quit):\n")
+    print("Type your circuit request below (or 'exit' to quit):\n")
 
-    # If argument passed via CLI, run that single goal
     if len(sys.argv) > 1:
         user_input = " ".join(sys.argv[1:])
-        print(f"You: {user_input}")
-        history = [{"role": "system", "content": agent.system_prompt}]
-        agent.run_turn(user_input, history)
+        agent.run_turn(user_input)
         return
 
-    # Otherwise enter interactive REPL
-    history = [{"role": "system", "content": agent.system_prompt}]
     while True:
         try:
             user_input = input("You: ").strip()
@@ -325,8 +274,7 @@ def main() -> None:
             if user_input.lower() in ("exit", "quit", "q"):
                 print("Goodbye!")
                 break
-
-            agent.run_turn(user_input, history)
+            agent.run_turn(user_input)
             print()
         except (KeyboardInterrupt, EOFError):
             print("\nExiting.")

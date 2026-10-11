@@ -25,6 +25,7 @@
       "state_id": "save_dialog",
       "name": "Save As Dialog Active",
       "description": "Modal Save As dialog awaiting path input.",
+      "is_modal": true,
       "predicate": {
         "title_contains": "Save",
         "has_controls": ["Save", "Cancel"]

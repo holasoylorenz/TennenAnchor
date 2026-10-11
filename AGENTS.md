@@ -20,7 +20,7 @@ All commands assume Windows 10/11 with Python 3.10+ and Per-Monitor v2 DPI aware
 # 0. One-time setup (install dependencies in editable mode)
 py -3 -m pip install -e .
 
-# 1. Run unit test suite (fast verification, 48 tests, ~5s)
+# 1. Run unit test suite (fast verification, 82 tests, ~10s)
 py -3 -m pytest
 
 # 2. Inspect active foreground window (Tier 1 UIA, <35ms)
@@ -50,8 +50,16 @@ py -3 harness.py agent "design an rc filter and simulate it in ltspice"
 py -3 harness.py agent
 # Or double-click Run_Local_Agent.bat
 
-# 9. Run empirical latency & token benchmark
+# 9. Run cross-domain surveillance benchmark suite (Notepad, Chrome, LTspice)
+py -3 harness.py benchmark --suite all
+py -3 harness.py benchmark --suite notepad
+py -3 harness.py benchmark --suite ltspice
+
+# 10. Run empirical perception latency & token benchmark
 py -3 harness.py benchmark --samples 10 --no-save
+
+# 11. Run live multi-domain autonomous showcase (Chrome -> EDA -> LTspice with smooth cursor flight)
+py -3 harness.py showcase
 ```
 
 ---
@@ -164,6 +172,17 @@ Profiles are stored as JSON in [`knowledge/apps/`](knowledge/apps/).
   - `save_dialog`: Modal Save As dialog.
 - **Known Quirks**:
   - Word COM API rejects calls (`-2147418111`) during modal dialogs or cell edit mode.
+
+### Notepad (`notepad`)
+- **Executable**: `notepad.exe`
+- **States**:
+  - `editor_active`: Notepad text buffer ready for typing or editing. Available: `save_document`, `new_document`.
+  - `save_dialog`: Modal Save As dialog.
+- **Verified Recipes**:
+  - `save_document()`: Sends `Ctrl+S` to save active buffer.
+  - `new_document()`: Sends `Ctrl+N` to open new blank tab or window.
+- **Known Quirks**:
+  - Windows 11 Notepad uses WinUI 3 with multi-tab sessions and auto-recovery; legacy Notepad uses standard Win32 edit controls.
 
 ---
 

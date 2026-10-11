@@ -1,0 +1,92 @@
+{
+  "app_id": "terminal",
+  "name": "Windows Terminal / PowerShell",
+  "executable_patterns": ["wt.exe", "powershell.exe", "cmd.exe"],
+  "window_classes": ["CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass"],
+  "domain_hints": {
+    "interrupt_shortcut": "ctrl+c",
+    "clear_shortcut": "ctrl+l",
+    "eof_shortcut": "ctrl+z"
+  },
+  "states": {
+    "prompt_ready": {
+      "state_id": "prompt_ready",
+      "name": "Terminal Prompt Ready",
+      "description": "Shell prompt is visible and ready to accept command input.",
+      "predicate": {
+        "title_contains": "PowerShell",
+        "min_controls": 0
+      },
+      "available_recipes": ["run_command", "clear_screen"]
+    },
+    "command_running": {
+      "state_id": "command_running",
+      "name": "Command Executing",
+      "description": "A process or script is actively running in the shell foreground.",
+      "predicate": {
+        "title_contains": "Terminal",
+        "min_controls": 0
+      },
+      "available_recipes": ["interrupt_command"]
+    }
+  },
+  "recipes": {
+    "run_command": {
+      "recipe_id": "run_command",
+      "name": "Execute Command",
+      "description": "Types a command string into the active prompt and presses Enter.",
+      "parameters": ["command"],
+      "initial_state": "prompt_ready",
+      "expected_final_state": "command_running",
+      "steps": [
+        {
+          "action": "type",
+          "text": "{command}",
+          "wait_ms": 150
+        },
+        {
+          "action": "press_key",
+          "target": "enter",
+          "key": "enter",
+          "wait_ms": 500
+        }
+      ]
+    },
+    "interrupt_command": {
+      "recipe_id": "interrupt_command",
+      "name": "Interrupt Active Job",
+      "description": "Sends SIGINT (Ctrl+C) to cancel the currently running process and return to prompt.",
+      "parameters": [],
+      "initial_state": "command_running",
+      "expected_final_state": "prompt_ready",
+      "steps": [
+        {
+          "action": "hotkey",
+          "keys": ["ctrl", "c"],
+          "wait_ms": 400
+        }
+      ]
+    },
+    "clear_screen": {
+      "recipe_id": "clear_screen",
+      "name": "Clear Terminal Buffer",
+      "description": "Clears terminal scrollback and resets prompt view.",
+      "parameters": [],
+      "initial_state": "prompt_ready",
+      "expected_final_state": "prompt_ready",
+      "steps": [
+        {
+          "action": "type",
+          "text": "cls",
+          "wait_ms": 100
+        },
+        {
+          "action": "press_key",
+          "target": "enter",
+          "key": "enter",
+          "wait_ms": 300
+        }
+      ]
+    }
+  }
+}

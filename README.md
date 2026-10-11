@@ -6,7 +6,7 @@ Closed-loop, state-verified Windows Computer-Use Runtime & MCP Server for AI age
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D6.svg)](https://microsoft.com/windows)
 [![MCP Protocol](https://img.shields.io/badge/MCP-JSON--RPC%202.0-8A2BE2.svg)](https://modelcontextprotocol.io)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-48%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-82%20passed-brightgreen.svg)](tests/)
 
 ---
 
@@ -18,7 +18,7 @@ Closed-loop, state-verified Windows Computer-Use Runtime & MCP Server for AI age
 
 ## Why "TennenAnchor"?
 
-The project is named **TennenAnchor** — inspired by the author's home region of **Tennengau** (Salzburg, Austria) and **Anchor** because this system is built to firmly stabilize and anchor the LLM when it takes over your desktop.
+The project is named **TennenAnchor** because this system is built to firmly stabilize and anchor the LLM when it takes over your desktop.
 
 In computer-use agents, **TennenAnchor** serves as the steadfast anchor that prevents coordinate drift, context exhaustion, and blind open-loop clicking. Much like how a physical anchor secures a vessel against turbulent currents (and an electrical ground plane provides a noise-free reference plane across a PCB), TennenAnchor firmly anchors desktop AI agents to deterministic, verified state.
 

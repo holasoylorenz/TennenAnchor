@@ -8,7 +8,7 @@ import os
 import time
 import base64
 import logging
-from typing import Dict, Any, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 from pathlib import Path
 
 from core.dpi import init_dpi_awareness, get_screen_metrics, ensure_interactive_desktop
@@ -154,3 +154,26 @@ class ScreenshotEscalator:
                 f"Coordinates: Provide clicks as either normalized [0, 1000] coords or image pixels."
             ),
         }
+
+    @staticmethod
+    def format_content(res: Dict[str, Any]) -> Union[str, List[Dict[str, Any]]]:
+        """Formats escalation result into standard MCP content blocks."""
+        if res.get("status") != "ok":
+            return f"[ESCALATION FAILED]: {res.get('reason')}"
+
+        text_msg = (
+            f"[TIER 2 VISUAL ESCALATION SUCCESS]\n"
+            f"Saved: {res['image_path']}\n"
+            f"Target: {res['target']} | Physical Rect: {res['original_rect']}\n"
+            f"Scaled Size: {res['scaled_size']} (Tokens: ~700)\n"
+            f"Instructions: Use desktop_act with coordinates (normalized [0, 1000] or pixels) to interact."
+        )
+        content: List[Dict[str, Any]] = [{"type": "text", "text": text_msg}]
+        if res.get("base64_image"):
+            content.append({
+                "type": "image",
+                "data": res["base64_image"],
+                "mimeType": "image/png",
+            })
+        return content
+

@@ -923,4 +923,78 @@ def build_circuit_topology_metadata_ledger(
     return ledger_payload
 
 
+def synthesize_circuit_topology(
+    circuit_type: str,
+    params: Optional[Dict[str, Any]] = None,
+    output_path: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """
+    Synthesizes any registered LTspice circuit topology (.asc) to disk.
+    Supports standard and hierarchical circuit designs.
+    """
+    c_params = params or {}
+    out_path_str = str(output_path) if output_path else f"outputs/{circuit_type}.asc"
+    out_path = Path(out_path_str).resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if circuit_type == "rc_filter":
+        sch = build_rc_filter_schematic(**c_params)
+    elif circuit_type == "buck_boost":
+        sch = build_buck_boost_schematic(**c_params)
+    elif circuit_type == "cmos_ota":
+        sch = build_cmos_miller_ota_schematic(**c_params)
+    elif circuit_type == "small_signal_ota":
+        sch = build_small_signal_miller_schematic(**c_params)
+    elif circuit_type == "bandpass_filter":
+        sch = build_bandpass_filter_schematic(**c_params)
+    elif circuit_type == "sallen_key_hpf":
+        sch = build_sallen_key_hpf_schematic(**c_params)
+    elif circuit_type == "voltage_reference":
+        sch = build_voltage_reference_schematic(**c_params)
+    elif circuit_type in ("bjt_amplifier", "bjt_audio_amp"):
+        sch = build_bjt_amplifier_schematic(**c_params)
+    elif circuit_type in ("hierarchical_filter", "active_filter"):
+        top, sub = build_hierarchical_active_filter_schematic(**c_params)
+        top_path = out_path.parent / "hierarchical" / "top_active_filter.asc"
+        sub_path = out_path.parent / "hierarchical" / "opamp_core.asc"
+        top.save(top_path)
+        sub.save(sub_path)
+        return {
+            "status": "ok",
+            "circuit_type": circuit_type,
+            "is_hierarchical": True,
+            "top_path": str(top_path),
+            "sub_path": str(sub_path),
+            "summary": (
+                f"[CIRCUIT SYNTHESIZED: {circuit_type} (Hierarchical)]\n"
+                f"Top Schematic: {top_path}\n"
+                f"Subcircuit Block: {sub_path}\n"
+                f"Components: {len(top.symbols)} top symbols, {len(sub.symbols)} sub symbols\n"
+                f"Ready to simulate via: app_execute_recipe(app='ltspice', recipe='open_schematic', params={{'path': r'{top_path}'}})"
+            ),
+        }
+    else:
+        return {"status": "error", "error": f"Unknown circuit_type '{circuit_type}'"}
+
+    sch.save(out_path)
+    return {
+        "status": "ok",
+        "circuit_type": circuit_type,
+        "is_hierarchical": False,
+        "file": str(out_path),
+        "symbols_count": len(sch.symbols),
+        "wires_count": len(sch.wires),
+        "flags_count": len(sch.flags),
+        "directives_count": len(sch.directives),
+        "summary": (
+            f"[CIRCUIT SYNTHESIZED: {circuit_type}]\n"
+            f"File: {out_path}\n"
+            f"Components: {len(sch.symbols)} symbols, {len(sch.wires)} wires, {len(sch.flags)} flags\n"
+            f"Directives: {len(sch.directives)} text lines\n"
+            f"Ready to simulate via: app_execute_recipe(app='ltspice', recipe='open_schematic', params={{'path': r'{out_path}'}})"
+        ),
+    }
+
+
+
 

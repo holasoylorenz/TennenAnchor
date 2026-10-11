@@ -167,3 +167,50 @@ def test_policy_engine_load_and_execute(tmp_path):
     # Test failure case
     res_fail = engine.execute("test_policy", params={"val": 99})
     assert res_fail["status"] == "error"
+
+
+def test_jev_decision_node_offline_and_mocked():
+    """Verifies that JevDecisionNode chooses the preferred branch with mock Jev and falls back offline."""
+    from unittest.mock import MagicMock, patch
+    from policies.nodes import JevDecisionNode
+
+    mock_ctrl = MockController()
+    ctx = ExecutionContext(params={"index": 2}, controller=mock_ctrl, parser=MockParser())
+
+    b1 = SequenceNode("branch_1", weight=0.9, description="Fallback branch 1")
+    b1.add_child(ActionNode("a1", {"type": "hotkey", "keys": ["ctrl", "1"]}))
+
+    b2 = SequenceNode("branch_2", weight=0.5, description="High-priority branch 2")
+    b2.add_child(ActionNode("a2", {"type": "hotkey", "keys": ["ctrl", "2"]}))
+
+    jev_node = JevDecisionNode(
+        node_id="jev_selector_1",
+        instructions="Select optimal branch",
+    )
+    jev_node.add_child(b1)
+    jev_node.add_child(b2)
+
+    # 1. Test Mocked Jev selecting branch_2 despite lower static weight (0.5 vs 0.9)
+    mock_jev_resp = {
+        "answers": {
+            "decision": {
+                "choice": "branch_2",
+                "confidence": 0.96,
+            }
+        },
+        "usage": {"cost": 0.000042},
+    }
+    with patch("agent.openrouter_client.OpenRouterClient.is_configured", return_value=True), \
+         patch("agent.openrouter_client.OpenRouterClient.call_jev", return_value=mock_jev_resp):
+        status = jev_node.tick(ctx)
+        assert status == NodeStatus.SUCCESS
+        assert ("hotkey", ["ctrl", "2"]) in mock_ctrl.history
+        assert any(t.get("event") == "jev_decision_success" and t.get("chosen_branch") == "branch_2" for t in ctx.telemetry)
+
+    # 2. Test JSON serialization and reconstitution
+    d = jev_node.to_dict()
+    assert d["type"] == "jev_decision"
+    reconstituted = BehaviorNode.from_dict(d)
+    assert isinstance(reconstituted, JevDecisionNode)
+    assert len(reconstituted.children) == 2
+

@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "description": "Empirical topological metadata ledger of verified clean LTspice schematics.",
-  "verified_schematics_count": 16,
+  "verified_schematics_count": 24,
   "design_rules": {
     "grid_alignment_px": 16,
     "min_horizontal_column_pitch_px": 128,
@@ -72,6 +72,17 @@
       "quality_score": 100,
       "components_count": 7,
       "wires_count": 19,
+      "flags_count": 7,
+      "total_pins": 17,
+      "directives_count": 4,
+      "is_clean": true
+    },
+    {
+      "name": "bandpass_filter_emergent",
+      "relative_path": "outputs/bandpass_filter_emergent.asc",
+      "quality_score": 100,
+      "components_count": 7,
+      "wires_count": 21,
       "flags_count": 7,
       "total_pins": 17,
       "directives_count": 4,
@@ -210,6 +221,61 @@
       "is_clean": true
     },
     {
+      "name": "rc_filter_10k_100nf",
+      "relative_path": "outputs/rc_filter_10k_100nf.asc",
+      "quality_score": 100,
+      "components_count": 3,
+      "wires_count": 6,
+      "flags_count": 4,
+      "total_pins": 6,
+      "directives_count": 3,
+      "is_clean": true
+    },
+    {
+      "name": "sallen_key_hpf",
+      "relative_path": "outputs/sallen_key_hpf.asc",
+      "quality_score": 100,
+      "components_count": 6,
+      "wires_count": 19,
+      "flags_count": 6,
+      "total_pins": 15,
+      "directives_count": 4,
+      "is_clean": true
+    },
+    {
+      "name": "sallen_key_hpf_10k_10n",
+      "relative_path": "outputs/sallen_key_hpf_10k_10n.asc",
+      "quality_score": 100,
+      "components_count": 6,
+      "wires_count": 19,
+      "flags_count": 6,
+      "total_pins": 15,
+      "directives_count": 4,
+      "is_clean": true
+    },
+    {
+      "name": "sallen_key_local",
+      "relative_path": "outputs/sallen_key_local.asc",
+      "quality_score": 100,
+      "components_count": 6,
+      "wires_count": 19,
+      "flags_count": 6,
+      "total_pins": 15,
+      "directives_count": 4,
+      "is_clean": true
+    },
+    {
+      "name": "showcase_sallen_key",
+      "relative_path": "outputs/showcase_sallen_key.asc",
+      "quality_score": 100,
+      "components_count": 6,
+      "wires_count": 19,
+      "flags_count": 6,
+      "total_pins": 15,
+      "directives_count": 4,
+      "is_clean": true
+    },
+    {
       "name": "small_signal_ota",
       "relative_path": "outputs/small_signal_ota.asc",
       "quality_score": 100,
@@ -218,6 +284,28 @@
       "flags_count": 8,
       "total_pins": 20,
       "directives_count": 9,
+      "is_clean": true
+    },
+    {
+      "name": "test_orchestrator_rc",
+      "relative_path": "outputs/test_orchestrator_rc.asc",
+      "quality_score": 100,
+      "components_count": 3,
+      "wires_count": 6,
+      "flags_count": 4,
+      "total_pins": 6,
+      "directives_count": 3,
+      "is_clean": true
+    },
+    {
+      "name": "test_rc_turn",
+      "relative_path": "outputs/test_rc_turn.asc",
+      "quality_score": 100,
+      "components_count": 3,
+      "wires_count": 6,
+      "flags_count": 4,
+      "total_pins": 6,
+      "directives_count": 3,
       "is_clean": true
     },
     {

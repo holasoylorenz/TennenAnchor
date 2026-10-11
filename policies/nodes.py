@@ -105,8 +105,11 @@ class BehaviorNode:
             return ActionNode.from_dict(data)
         elif node_type == "verify":
             return VerifyNode.from_dict(data)
+        elif node_type in ("jev_decision", "jev_selector"):
+            return JevDecisionNode.from_dict(data)
         else:
             raise ValueError(f"Unknown behavior node type: {node_type}")
+
 
 
 class SelectorNode(BehaviorNode):
@@ -183,6 +186,141 @@ class SelectorNode(BehaviorNode):
         return cls(
             node_id=data.get("id", "selector"),
             children=children,
+            name=data.get("name", ""),
+            description=data.get("description", ""),
+            weight=data.get("weight", 1.0),
+            success_count=data.get("success_count", 0),
+            failure_count=data.get("failure_count", 0),
+        )
+
+
+class JevDecisionNode(BehaviorNode):
+    """
+    TypeSafe Jev (RLCD) Probabilistic Decision Composite Node.
+    Evaluates active UI state / branch alternatives via Jev's fast Decisions API (sub-100ms).
+    Chooses the optimal child branch by calibrated RLCD probability and executes it.
+    Falls back gracefully to static learned weights if Jev is offline or unconfigured.
+    """
+
+    def __init__(
+        self,
+        node_id: str,
+        children: Optional[List[BehaviorNode]] = None,
+        instructions: str = "Select the optimal action branch based on active UI state",
+        name: str = "",
+        description: str = "",
+        weight: float = 1.0,
+        success_count: int = 0,
+        failure_count: int = 0,
+    ) -> None:
+        super().__init__(node_id, name, description, weight, success_count, failure_count)
+        self.children: List[BehaviorNode] = children or []
+        self.instructions = instructions
+
+    def add_child(self, child: BehaviorNode) -> JevDecisionNode:
+        self.children.append(child)
+        return self
+
+    def tick(self, ctx: ExecutionContext) -> NodeStatus:
+        if not self.children:
+            return NodeStatus.FAILURE
+
+        # Gather criteria from child nodes
+        criteria = {
+            c.node_id: c.description or c.name or f"Execute branch {c.node_id}"
+            for c in self.children
+        }
+
+        # Query UIA foreground state
+        inspect_res = ctx.parser.parse_active_window()
+        window_title = inspect_res.get("window", "")
+        controls = [el.get("name", "") for el in inspect_res.get("elements", []) if el.get("name")][:15]
+
+        # Attempt fast Jev decision via OpenRouterClient
+        chosen_id: Optional[str] = None
+        jev_latency_ms: float = 0.0
+
+        try:
+            from agent.openrouter_client import OpenRouterClient
+            client = OpenRouterClient()
+            if client.is_configured():
+                t0 = time.perf_counter()
+                state_payload = {
+                    "window": window_title,
+                    "controls": controls,
+                    "params": ctx.params,
+                }
+                questions = {
+                    "decision": {
+                        "type": "choice",
+                        "instructions": self.instructions,
+                        "criteria": criteria,
+                    }
+                }
+                res = client.call_jev(state_payload, questions)
+                jev_latency_ms = (time.perf_counter() - t0) * 1000
+                ans = res.get("answers", {}).get("decision", {})
+                chosen_id = ans.get("choice")
+        except Exception as e:
+            logger.debug("Jev decision fallback: %s", e)
+
+        # Fallback: if Jev didn't pick or is offline, sort by child weight
+        if not chosen_id or chosen_id not in criteria:
+            sorted_children = sorted(self.children, key=lambda c: c.weight, reverse=True)
+        else:
+            sorted_children = sorted(
+                self.children,
+                key=lambda c: (100.0 if c.node_id == chosen_id else c.weight),
+                reverse=True,
+            )
+
+        # Execute branches
+        for idx, child in enumerate(sorted_children):
+            t0 = time.perf_counter()
+            status = child.tick(ctx)
+            dt_ms = (time.perf_counter() - t0) * 1000
+
+            if status == NodeStatus.SUCCESS:
+                child.success_count += 1
+                child.weight = min(10.0, child.weight + 0.1)
+                self.success_count += 1
+                ctx.telemetry.append({
+                    "node_id": self.node_id,
+                    "event": "jev_decision_success",
+                    "chosen_branch": child.node_id,
+                    "jev_preferred": (child.node_id == chosen_id),
+                    "jev_latency_ms": round(jev_latency_ms, 1),
+                    "latency_ms": dt_ms,
+                })
+                return NodeStatus.SUCCESS
+            else:
+                child.failure_count += 1
+                child.weight = max(0.1, child.weight - 0.1)
+                ctx.telemetry.append({
+                    "node_id": self.node_id,
+                    "event": "jev_decision_branch_failed",
+                    "failed_branch": child.node_id,
+                    "branch_rank": idx + 1,
+                    "latency_ms": dt_ms,
+                })
+
+        self.failure_count += 1
+        return NodeStatus.FAILURE
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = super().to_dict()
+        d["type"] = "jev_decision"
+        d["instructions"] = self.instructions
+        d["children"] = [c.to_dict() for c in self.children]
+        return d
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> JevDecisionNode:
+        children = [BehaviorNode.from_dict(c) for c in data.get("children", [])]
+        return cls(
+            node_id=data.get("id", "jev_decision"),
+            children=children,
+            instructions=data.get("instructions", "Select the optimal action branch based on active UI state"),
             name=data.get("name", ""),
             description=data.get("description", ""),
             weight=data.get("weight", 1.0),

@@ -129,6 +129,49 @@ class DesktopController:
         except Exception as e:
             return {"status": "error", "error": str(e)}
 
+    def smooth_glide_and_click(
+        self,
+        x: int,
+        y: int,
+        button: str = "left",
+        duration: float = 0.45,
+        hover_ms: int = 80,
+    ) -> Dict[str, Any]:
+        """
+        Visually natural mouse actuation: glides the cursor smoothly to (x, y) using an
+        easeInOutQuad acceleration/deceleration curve, dwells for hover_ms, then clicks.
+        """
+        import pyautogui
+
+        if not is_coordinate_within_screen(x, y):
+            return {
+                "status": "error",
+                "error": f"Coordinates ({x}, {y}) are outside physical desktop boundaries.",
+            }
+
+        try:
+            pyautogui.moveTo(x, y, duration=duration, tween=getattr(pyautogui, "easeInOutQuad", None))
+            if hover_ms > 0:
+                time.sleep(hover_ms / 1000.0)
+
+            if button == "double":
+                pyautogui.doubleClick(x, y)
+            elif button == "right":
+                pyautogui.rightClick(x, y)
+            elif button == "middle":
+                pyautogui.middleClick(x, y)
+            else:
+                pyautogui.click(x, y)
+
+            return {"status": "ok", "action": f"smooth_{button}_click", "at": (x, y), "duration": duration}
+        except pyautogui.FailSafeException:
+            return {
+                "status": "aborted",
+                "error": "SAFETY_ABORT: User moved cursor to screen corner to abort.",
+            }
+        except Exception as e:
+            return {"status": "error", "error": str(e)}
+
     def move_cursor(self, x: int, y: int) -> Dict[str, Any]:
         """Moves cursor to coordinate (x, y)."""
         import pyautogui
@@ -265,3 +308,134 @@ class DesktopController:
             return {"status": "aborted", "error": "SAFETY_ABORT: Fail-safe triggered."}
         except Exception as e:
             return {"status": "error", "error": str(e)}
+
+    def resolve_coordinates(
+        self,
+        params: Dict[str, Any],
+        cache: Optional[Dict[int, Dict[str, Any]]] = None,
+        reference_rect: Optional[Tuple[int, int, int, int]] = None,
+    ) -> Optional[Tuple[int, int]]:
+        """
+        Resolves physical screen (x, y) from either:
+        1. element_id: looked up in cache (#ID from desktop_inspect)
+        2. coordinates: {x, y} with optional is_normalized: True ([0, 1000] vision space)
+        """
+        element_id = params.get("element_id")
+        if element_id is not None:
+            if cache and element_id in cache:
+                cached_el = cache[element_id]
+                if "center" in cached_el:
+                    return cached_el["center"]
+            logger.warning("element_id #%s not found in perception cache.", element_id)
+            return None
+
+        coords = params.get("coordinates")
+        if coords and "x" in coords and "y" in coords:
+            raw_x = float(coords["x"])
+            raw_y = float(coords["y"])
+            is_norm = coords.get("is_normalized", False)
+
+            if is_norm:
+                if reference_rect:
+                    rx1, ry1, rx2, ry2 = reference_rect
+                    w = rx2 - rx1
+                    h = ry2 - ry1
+                    px = int(rx1 + (raw_x / 1000.0) * w)
+                    py = int(ry1 + (raw_y / 1000.0) * h)
+                    return (px, py)
+                return transform_to_screen_coords(raw_x, raw_y, is_normalized=True)
+
+            return (int(raw_x), int(raw_y))
+
+        return None
+
+    def execute_action(
+        self,
+        action: str,
+        params: Dict[str, Any],
+        target_hwnd: Optional[int] = None,
+        cache: Optional[Dict[int, Dict[str, Any]]] = None,
+        reference_rect: Optional[Tuple[int, int, int, int]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Unified action dispatcher handling all desktop actuation requests.
+        Maps action strings ('click', 'double_click', 'right_click', 'move', 'drag',
+        'scroll', 'type', 'hotkey', 'press_key') directly to controller methods.
+        """
+        act = action.lower().strip()
+
+        if act in ("click", "double_click", "right_click", "move", "smooth_click"):
+            coords = self.resolve_coordinates(params, cache=cache, reference_rect=reference_rect)
+            if not coords:
+                return {
+                    "status": "error",
+                    "error": (
+                        "Target coordinates could not be resolved. "
+                        "Specify valid element_id or coordinates {'x': ..., 'y': ...}."
+                    ),
+                }
+
+            btn = "left"
+            if act == "double_click":
+                btn = "double"
+            elif act == "right_click":
+                btn = "right"
+
+            smooth = params.get("smooth", False) or act == "smooth_click"
+            duration = float(params.get("duration", 0.45))
+            hover_ms = int(params.get("hover_ms", 80))
+
+            if act == "move":
+                res = self.move_cursor(coords[0], coords[1])
+            elif smooth:
+                res = self.smooth_glide_and_click(
+                    coords[0], coords[1], button=btn, duration=duration, hover_ms=hover_ms
+                )
+            else:
+                res = self.click(coords[0], coords[1], button=btn)
+
+            if res.get("status") != "ok":
+                return {"status": "error", "error": res.get("error", "Click failed")}
+            return {"status": "ok", "message": f"Success: {act} at ({coords[0]}, {coords[1]})", "coords": coords}
+
+        elif act == "drag":
+            coords_dict = params.get("coordinates", {})
+            start_x = int(coords_dict.get("start_x", 0))
+            start_y = int(coords_dict.get("start_y", 0))
+            end_x = int(coords_dict.get("end_x", 0))
+            end_y = int(coords_dict.get("end_y", 0))
+            return self.drag(start_x, start_y, end_x, end_y)
+
+        elif act == "scroll":
+            direction = params.get("scroll_direction", "down")
+            clicks = int(params.get("scroll_clicks", 3))
+            return self.scroll(clicks=clicks, direction=direction)
+
+        elif act in ("type", "type_text"):
+            text = params.get("text", "")
+            press_enter = bool(params.get("press_enter", False))
+            res = self.type_text(text, press_enter=press_enter, target_hwnd=target_hwnd)
+            if res.get("status") != "ok":
+                return {"status": "error", "error": res.get("error", "Type failed")}
+            return {"status": "ok", "message": f"Success: Typed {len(text)} characters (Enter={press_enter})"}
+
+        elif act == "hotkey":
+            keys = params.get("keys", [])
+            if not keys:
+                return {"status": "error", "error": "'keys' array required for hotkey action (e.g. ['ctrl', 's'])."}
+            res = self.hotkey(keys, target_hwnd=target_hwnd)
+            if res.get("status") != "ok":
+                return {"status": "error", "error": res.get("error", "Hotkey failed")}
+            return {"status": "ok", "message": f"Success: Pressed hotkey {keys}"}
+
+        elif act == "press_key":
+            key = params.get("key", "") or params.get("target", "")
+            if not key:
+                return {"status": "error", "error": "'key' required for press_key action (e.g. 'enter')."}
+            res = self.press_key(key)
+            if res.get("status") != "ok":
+                return {"status": "error", "error": res.get("error", "Key press failed")}
+            return {"status": "ok", "message": f"Success: Pressed key '{key}'"}
+
+        return {"status": "error", "error": f"Unknown action: '{action}'"}
+

@@ -153,3 +153,20 @@ class PolicyEngine:
                 "execution_time_ms": round(dt_ms, 2),
                 "telemetry": ctx.telemetry,
             }
+
+    @staticmethod
+    def format_result(res: Dict[str, Any]) -> str:
+        """Formats policy execution results into clean text."""
+        policy_id = res.get("policy_id", "")
+        if res.get("status") == "ok":
+            lines = [
+                f"[POLICY EXECUTION SUCCESS: {policy_id}]",
+                f"Execution Time : {res.get('execution_time_ms')}ms",
+                f"Parameters     : {res.get('params')}",
+            ]
+            if res.get("telemetry"):
+                for t in res["telemetry"]:
+                    lines.append(f"  - {t.get('event')}: {t.get('chosen_branch')} ({t.get('latency_ms', 0):.1f}ms)")
+            return "\n".join(lines)
+        return f"[POLICY EXECUTION FAILED: {policy_id}]\nError: {res.get('error')}"
+

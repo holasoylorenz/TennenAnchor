@@ -1,0 +1,72 @@
+{
+  "app_id": "notepad",
+  "name": "Notepad",
+  "executable_patterns": ["notepad.exe"],
+  "window_classes": ["Notepad", "Notepad++"],
+  "domain_hints": {
+    "file_extensions": [".txt", ".log", ".ini", ".cfg", ".md", ".json", ".csv", ".bat", ".ps1"],
+    "save_shortcut": "ctrl+s",
+    "new_shortcut": "ctrl+n",
+    "open_shortcut": "ctrl+o",
+    "find_shortcut": "ctrl+f",
+    "quirks": {
+      "win11_tabbed_ui": "On Windows 11, Notepad runs as a modern packaged app with multi-tab support and automatic session restore. Opening a new document via Ctrl+N creates a new document tab or window.",
+      "encoding_prompt": "Saving files containing non-ANSI/Unicode characters may trigger an encoding dialog if saved outside UTF-8."
+    }
+  },
+  "states": {
+    "editor_active": {
+      "state_id": "editor_active",
+      "name": "Editor Active",
+      "description": "Notepad is open with a text buffer ready for typing, editing, or viewing.",
+      "predicate": {
+        "title_contains": "Notepad",
+        "min_controls": 0
+      },
+      "available_recipes": ["save_document", "new_document"]
+    },
+    "save_dialog": {
+      "state_id": "save_dialog",
+      "name": "Save As Dialog Active",
+      "description": "Modal Save As dialog awaiting file path input.",
+      "is_modal": true,
+      "predicate": {
+        "title_contains": "Save",
+        "has_controls": ["Save", "Cancel"]
+      },
+      "available_recipes": []
+    }
+  },
+  "recipes": {
+    "save_document": {
+      "recipe_id": "save_document",
+      "name": "Save Active Document",
+      "description": "Sends Ctrl+S to save the current text buffer to disk.",
+      "parameters": [],
+      "initial_state": "editor_active",
+      "expected_final_state": "editor_active",
+      "steps": [
+        {
+          "action": "hotkey",
+          "keys": ["ctrl", "s"],
+          "wait_ms": 500
+        }
+      ]
+    },
+    "new_document": {
+      "recipe_id": "new_document",
+      "name": "New Blank Document",
+      "description": "Sends Ctrl+N to create a new blank text document tab or window.",
+      "parameters": [],
+      "initial_state": "editor_active",
+      "expected_final_state": "editor_active",
+      "steps": [
+        {
+          "action": "hotkey",
+          "keys": ["ctrl", "n"],
+          "wait_ms": 500
+        }
+      ]
+    }
+  }
+}

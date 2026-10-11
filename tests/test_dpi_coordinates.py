@@ -55,3 +55,12 @@ def test_multi_monitor_bounds_validation():
     assert is_coordinate_within_screen(0, 0) is True
     # Absurd coordinate outside any display
     assert is_coordinate_within_screen(999999, 999999) is False
+
+
+def test_controller_smooth_click_out_of_bounds():
+    """Verifies that DesktopController.smooth_glide_and_click rejects out-of-bounds coordinates."""
+    from actuation.controller import DesktopController
+    ctrl = DesktopController()
+    res = ctrl.smooth_glide_and_click(999999, 999999)
+    assert res["status"] == "error"
+    assert "outside physical desktop boundaries" in res["error"]

@@ -44,6 +44,7 @@
       "state_id": "trace_picker_dialog",
       "name": "Select Visible Waveforms Dialog",
       "description": "Modal dialog displaying list of available net voltages and currents to plot.",
+      "is_modal": true,
       "predicate": {
         "title_contains": "Select Visible Waveforms",
         "has_controls": ["OK", "Cancel"]
@@ -90,11 +91,6 @@
           "text": "{path}",
           "press_enter": true,
           "wait_ms": 1000
-        },
-        {
-          "action": "press_key",
-          "target": "space",
-          "wait_ms": 300
         }
       ]
     },

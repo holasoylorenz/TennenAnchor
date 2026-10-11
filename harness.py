@@ -56,8 +56,23 @@ def cmd_escalate(args: argparse.Namespace) -> None:
 
 
 def cmd_benchmark(args: argparse.Namespace) -> None:
-    """Benchmarks perception and screen capture performance across N iterations."""
+    """Benchmarks perception, screen capture, or cross-domain desktop task execution."""
     from pathlib import Path
+
+    suite = getattr(args, "suite", None)
+    if suite:
+        from scripts.surveillance_benchmark import SurveillanceBenchmark
+        bench = SurveillanceBenchmark()
+        print(f"\n--- Running Cross-Domain Desktop Surveillance Benchmark: {suite.upper()} ---")
+        if suite in ("notepad", "all"):
+            bench.run_notepad_benchmark()
+        if suite in ("chrome", "all"):
+            bench.run_chrome_wikirace_benchmark(max_hops=1)
+        if suite in ("ltspice", "all"):
+            bench.run_ltspice_benchmark()
+        print("\n----------------------------------------------------\n")
+        return
+
     from benchmarks.run_benchmarks import run_benchmark, generate_benchmark_markdown
 
     samples = getattr(args, "samples", 25)
@@ -262,14 +277,73 @@ def cmd_sync(args: argparse.Namespace) -> None:
     print("------------------------------------------------------\n")
 
 
+def cmd_showcase(args: argparse.Namespace) -> None:
+    """Runs the live multi-modal cross-domain autonomous showcase."""
+    from scripts.showcase import ShowcaseOrchestrator
+    orchestrator = ShowcaseOrchestrator(
+        record=not getattr(args, "no_record", False),
+        glide_duration=getattr(args, "duration", 0.65),
+    )
+    orchestrator.run()
+
+
 def cmd_agent(args: argparse.Namespace) -> None:
-    """Runs autonomous local LLM agent with direct MCP tools and hardware-optimized execution."""
+    """Runs autonomous EDA agent using OpenRouter method pipeline or local GPU fallback."""
+    from agent.openrouter_client import OpenRouterClient
+    from agent.orchestrator import MethodOrchestrator
+
+    client = OpenRouterClient(
+        api_key=getattr(args, "api_key", None),
+        model=getattr(args, "model", None),
+    )
+
+    use_openrouter = client.is_configured() and not getattr(args, "local", False)
+
+    if use_openrouter:
+        orchestrator = MethodOrchestrator(client=client)
+        print("=" * 65)
+        print("  TennenAnchor Agent — Dual-Process Pipeline (OpenRouter)")
+        print(f"  System 2 (Synthesis) : {client.model}")
+        print("  System 1 (Decisions) : TypeSafe Jev (~typesafe/jev-latest, RLCD)")
+        print("  Architecture         : Method-Driven Dispatch (Zero Token Bloat)")
+        print("=" * 65)
+
+        if args.goal:
+            goal_text = " ".join(args.goal)
+            orchestrator.run_goal(goal_text)
+            return
+
+        print("\nInteractive Method Agent ready. Enter circuit goal (or 'exit' to quit):\n")
+        while True:
+            try:
+                user_input = input("Goal > ").strip()
+                if not user_input:
+                    continue
+                if user_input.lower() in ("exit", "quit", "q"):
+                    print("Goodbye!")
+                    break
+                orchestrator.run_goal(user_input)
+                print()
+            except (KeyboardInterrupt, EOFError):
+                print("\nExiting.")
+                break
+        return
+
+    # Fallback: Local llama-server
+    if not getattr(args, "local", False):
+        print("\n[TennenAnchor Notice] OPENROUTER_API_KEY not detected.")
+        print("  Tip: To use high-speed, method-driven OpenRouter execution:")
+        print("       set OPENROUTER_API_KEY=sk-or-v1-...  (or add to .env)")
+        print("       Default Model: google/gemini-2.5-flash (<$0.0001 per run)")
+        print("\n  Falling back to local llama-server (Gemma 4 / CUDA)...\n")
+
     from agent.local_agent import LocalMCPAgent
     agent = LocalMCPAgent()
     try:
         model_name = agent.ensure_server_running()
     except Exception as e:
         print(f"\n[Error] Could not initialize local LLM: {e}")
+        print("Ensure llama-server is installed or configure OPENROUTER_API_KEY.")
         sys.exit(1)
 
     print("=" * 65)
@@ -347,9 +421,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="TennenAnchor CLI — Windows Computer-Use Runtime & Tool Broker")
     subparsers = parser.add_subparsers(dest="command", help="Command to run")
 
-    # Agent (Local LLM Autonomous Agent)
-    p_agent = subparsers.add_parser("agent", help="Run local autonomous agent (Gemma 4 E4B + CUDA GPU)")
+    # Agent (Autonomous EDA Agent: OpenRouter Method Dispatch or Local GPU)
+    p_agent = subparsers.add_parser("agent", help="Run autonomous EDA agent (OpenRouter method pipeline or local GPU)")
     p_agent.add_argument("goal", nargs="*", help="Goal for the agent to execute (leave empty for interactive chat)")
+    p_agent.add_argument("--model", "-m", type=str, default=None, help="OpenRouter model (default: google/gemini-2.5-flash)")
+    p_agent.add_argument("--api-key", "-k", type=str, default=None, help="OpenRouter API key (or set OPENROUTER_API_KEY)")
+    p_agent.add_argument("--local", action="store_true", help="Force local llama-server execution instead of OpenRouter")
 
     # Lint
     p_lint = subparsers.add_parser("lint", help="Lint schematics for floating pins, collisions, and compile metadata")
@@ -364,8 +441,9 @@ def main() -> None:
     p_esc.add_argument("--target", choices=["active_window", "full_screen"], default="active_window")
 
     # Benchmark
-    p_bench = subparsers.add_parser("benchmark", help="Benchmark perception and capture latency")
-    p_bench.add_argument("--samples", "-n", type=int, default=25, help="Sample count (default: 25)")
+    p_bench = subparsers.add_parser("benchmark", help="Benchmark perception, capture, or cross-domain desktop task execution")
+    p_bench.add_argument("--suite", "-s", choices=["notepad", "chrome", "ltspice", "all"], default=None, help="Run cross-domain desktop task surveillance benchmark suite")
+    p_bench.add_argument("--samples", "-n", type=int, default=25, help="Sample count for perception benchmark (default: 25)")
     p_bench.add_argument("--no-save", action="store_true", help="Do not overwrite BENCHMARK.md")
 
     # Struggles
@@ -398,10 +476,17 @@ def main() -> None:
     p_sync.add_argument("path", type=str, help="Path to document file on disk")
     p_sync.add_argument("--app", "-a", type=str, default=None, help="Application ID (e.g. ltspice)")
 
+    # Showcase (Multi-Domain Live Autonomous Showcase)
+    p_show = subparsers.add_parser("showcase", help="Run live multi-domain autonomous showcase (Chrome -> EDA -> LTspice)")
+    p_show.add_argument("--no-record", action="store_true", help="Disable window-scoped session GIF recording")
+    p_show.add_argument("--duration", "-d", type=float, default=0.65, help="Mouse cursor flight duration in seconds (default: 0.65)")
+
     args = parser.parse_args()
 
     if args.command == "agent":
         cmd_agent(args)
+    elif args.command == "showcase":
+        cmd_showcase(args)
     elif args.command == "lint":
         cmd_lint(args)
     elif args.command == "inspect":

@@ -283,9 +283,10 @@ class ShowcaseOrchestrator:
         lint_ms = (time.perf_counter() - t_lint) * 1000
         score = lint_res.get("quality_score", 0)
 
+        violations_count = len(lint_res.get("unconnected_pins", [])) + len(lint_res.get("collisions", []))
         print(f"  2. Circuit DRC Lint Verification: {lint_ms:.1f}ms")
         print(f"     -> Quality Score : {score}/100")
-        print(f"     -> Violations    : {len(lint_res.get('violations', []))} errors")
+        print(f"     -> Violations    : {violations_count} errors")
         print(f"     -> SPICE Directives: .ac dec 50 10 100k (Frequency response simulation ready)")
 
         if score < 90:

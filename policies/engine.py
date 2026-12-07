@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
+import threading
 import time
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional
 
 from policies.nodes import (
     BehaviorNode,
@@ -34,23 +36,41 @@ class PolicyEngine:
         self,
         policies_dir: Optional[Path] = None,
         tracker: Optional[StruggleTracker] = None,
+        controller: Optional[Any] = None,
+        parser: Optional[Any] = None,
     ) -> None:
         self.policies_dir = policies_dir or DEFAULT_POLICIES_DIR
         self.policies_dir.mkdir(parents=True, exist_ok=True)
         self.tracker = tracker or StruggleTracker()
+        self.controller = controller
+        self.parser = parser
         self._cache: Dict[str, Dict[str, Any]] = {}
 
     def load_policy(self, policy_id: str) -> Optional[Dict[str, Any]]:
-        """Loads policy definition JSON from knowledge/policies/."""
-        policy_file = self.policies_dir / f"{policy_id}.json"
+        """Loads policy definition JSON from knowledge/policies/, rejecting path traversal."""
+        if not isinstance(policy_id, str) or not policy_id.strip():
+            logger.warning("Invalid policy_id: %r", policy_id)
+            return None
+        if ".." in policy_id or "/" in policy_id or "\\" in policy_id or ":" in policy_id or Path(policy_id).name != policy_id:
+            logger.warning("Rejected unsafe policy_id '%s'", policy_id)
+            return None
+
+        policies_root = self.policies_dir.resolve()
+        policy_file = (policies_root / f"{policy_id}.json").resolve()
         if not policy_file.exists():
             # Try subdirectories or pattern match
             matches = list(self.policies_dir.glob(f"**/{policy_id}.json"))
             if matches:
-                policy_file = matches[0]
+                policy_file = matches[0].resolve()
             else:
                 logger.warning("Policy '%s' not found in %s", policy_id, self.policies_dir)
                 return None
+
+        try:
+            policy_file.relative_to(policies_root)
+        except ValueError:
+            logger.warning("Rejected policy path outside policies_dir: %s", policy_file)
+            return None
 
         try:
             data = json.loads(policy_file.read_text(encoding="utf-8"))
@@ -76,7 +96,11 @@ class PolicyEngine:
             data["tree"] = cached["tree"].to_dict()
             data["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
-            policy_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            temp_path = policy_file.with_name(
+                f"{policy_file.stem}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            temp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            temp_path.replace(policy_file)
             return True
         except Exception as e:
             logger.error("Failed to save policy '%s': %s", policy_id, e)
@@ -119,7 +143,12 @@ class PolicyEngine:
             }
 
         tree: BehaviorNode = entry["tree"]
-        ctx = ExecutionContext(params=params, hwnd=hwnd)
+        ctx = ExecutionContext(
+            params=params,
+            hwnd=hwnd,
+            controller=self.controller,
+            parser=self.parser,
+        )
 
         t0 = time.perf_counter()
         status = tree.tick(ctx)

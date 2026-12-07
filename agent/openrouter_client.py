@@ -10,6 +10,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 from typing import Any, Dict, List, Optional
 import urllib.error
 import urllib.request
@@ -21,6 +22,52 @@ DEFAULT_MODEL = "google/gemini-2.5-flash"
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 JEV_MODEL = "~typesafe/jev-latest"
+
+# Canonical EDA Circuit Synthesis Planner prompt shared by OpenRouterClient and LocalLlamaClient
+EDA_PLANNER_SYSTEM_PROMPT = (
+    "You are an expert EDA Circuit Synthesis Planner for TennenAnchor.\n"
+    "Given a user's request, extract the target circuit topology, component parameters, "
+    "and execution strategy.\n"
+    "Supported circuit_type values and exact parameters:\n"
+    "- 'sallen_key_hpf' (high-pass filter: r_kohm, c_nf, fc_khz, q)\n"
+    "- 'bandpass_filter' (MFB bandpass: f0_khz, q, gain)\n"
+    "- 'rc_filter' (low-pass filter: r_kohm, c_nf, ac_mag)\n"
+    "- 'buck_boost' (inverting converter: vin_v, duty_cycle, f_sw_khz, l_uh, c_uf, r_load_ohm, t_sim_ms)\n"
+    "- 'cmos_ota' (differential OTA: cc_pf, target_gbw_mhz, cl_pf, ibias_ua, vdd_v)\n"
+    "- 'small_signal_ota' (Miller OTA: gm1_mho, r1_ohm, c1_pf, cc_pf, gm2_mho, r2_ohm, cl_pf)\n"
+    "- 'voltage_reference' (Zener reference: vin_v, vref_v)\n"
+    "- 'bjt_amplifier' (common-emitter amplifier: vcc_v, r_c_kohm, r_e_ohm)\n"
+    "- 'hierarchical_filter' (modular subcircuit filter: r_in_k, r_fb_k, c_fb_pf)\n"
+    "- 'pipelined_adc' (3-level hierarchical 5-bit 3x 1.5-bit/stage + 2-bit flash pipelined ADC: f_clk_khz, f_sig_khz, v_amp, v_ref)\n\n"
+    "Return a strictly valid JSON object matching this schema:\n"
+    "{\n"
+    '  "circuit_type": "<circuit_type>",\n'
+    '  "params": { "<key>": <numeric_value> },\n'
+    '  "output_path": "outputs/<name>.asc",\n'
+    '  "run_simulation": true,\n'
+    '  "plot_trace": "V(vout)",\n'
+    '  "reasoning": "<short 1-sentence design rationale>"\n'
+    "}"
+)
+
+
+def parse_llm_json(raw_content: str) -> Dict[str, Any]:
+    """Strips optional Markdown code fences and parses a JSON object from LLM text output."""
+    content = (raw_content or "{}").strip()
+    if content.startswith("```"):
+        lines = content.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        content = "\n".join(lines).strip()
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        match = re.search(r"(\{.*\})", content, re.DOTALL)
+        if match:
+            return json.loads(match.group(1))
+        raise
 
 # Approximate pricing per 1M tokens (USD) for cost tracking
 MODEL_PRICING_ESTIMATES = {
@@ -156,33 +203,8 @@ class OpenRouterClient:
         Method-Style Invocation: Maps natural language user requests directly
         into a typed circuit synthesis and execution plan in a single turn (~300 tokens).
         """
-        system_prompt = (
-            "You are an expert EDA Circuit Synthesis Planner for TennenAnchor.\n"
-            "Given a user's request, extract the target circuit topology, component parameters, "
-            "and execution strategy.\n"
-            "Supported circuit_type values:\n"
-            "- 'sallen_key_hpf' (high-pass filter: r1_kohm, r2_kohm, c1_nf, c2_nf)\n"
-            "- 'bandpass_filter' (bandpass: r1_kohm, r2_kohm, c1_nf, c2_nf)\n"
-            "- 'rc_filter' (low-pass filter: r_kohm, c_nf)\n"
-            "- 'buck_boost' (inverting converter: r_load_ohm, ind_uh, c_out_uf, v_in, duty_cycle)\n"
-            "- 'cmos_ota' (differential OTA: w_diff_um, l_diff_um, w_mirror_um, l_mirror_um, i_bias_ua)\n"
-            "- 'small_signal_ota' (Miller OTA: r_load_kohm, c_load_pf, c_comp_pf)\n"
-            "- 'voltage_reference' (bandgap/Zener reference)\n"
-            "- 'bjt_amplifier' (common-emitter amplifier)\n"
-            "- 'hierarchical_filter' (modular subcircuit filter)\n\n"
-            "Return a strictly valid JSON object matching this schema:\n"
-            "{\n"
-            '  "circuit_type": "<circuit_type>",\n'
-            '  "params": { "<key>": <numeric_value> },\n'
-            '  "output_path": "outputs/<name>.asc",\n'
-            '  "run_simulation": true,\n'
-            '  "plot_trace": "V(vout)",\n'
-            '  "reasoning": "<short 1-sentence design rationale>"\n'
-            "}"
-        )
-
         messages = [
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": EDA_PLANNER_SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
         ]
 
@@ -194,18 +216,8 @@ class OpenRouterClient:
         )
 
         content = resp.get("content", "{}")
-        # Strip potential markdown formatting if model wrapped in ```json
-        content = content.strip()
-        if content.startswith("```"):
-            lines = content.splitlines()
-            if lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            content = "\n".join(lines).strip()
-
         try:
-            return json.loads(content)
+            return parse_llm_json(content)
         except json.JSONDecodeError as e:
             logger.error("Failed to parse JSON from OpenRouter response: %s", content)
             raise ValueError(f"Invalid JSON received from OpenRouter: {e}") from e
@@ -332,7 +344,8 @@ class OpenRouterClient:
             }
         except Exception as e:
             logger.warning("Jev state classification fallback: %s", e)
-            return {"state": list(possible_states.keys())[0], "confidence": 0.5, "probabilities": {}}
+            fallback_state = next(iter(possible_states.keys()), None)
+            return {"state": fallback_state, "confidence": 0.5, "probabilities": {}}
 
     def triage_failure(
         self,
@@ -396,17 +409,9 @@ class OpenRouterClient:
             max_tokens=256,
         )
 
-        content = resp.get("content", "{}").strip()
-        if content.startswith("```"):
-            lines = content.splitlines()
-            if lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            content = "\n".join(lines).strip()
-
+        content = resp.get("content", "{}")
         try:
-            return json.loads(content)
+            return parse_llm_json(content)
         except json.JSONDecodeError:
             return {
                 "selected_action": available_options[0] if available_options else "abort",

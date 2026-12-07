@@ -6,6 +6,7 @@ Provides design-rule checking for pin connectivity, AABB bounding box collision,
 from core.circuit_linter import (
     BoundingBox,
     CircuitLinter,
+    format_lint_report,
     parse_asy_pins,
     get_symbol_pins_and_bbox,
 )
@@ -13,6 +14,7 @@ from core.circuit_linter import (
 __all__ = [
     "BoundingBox",
     "CircuitLinter",
+    "format_lint_report",
     "parse_asy_pins",
     "get_symbol_pins_and_bbox",
 ]

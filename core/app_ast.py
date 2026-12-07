@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
 
 logger = logging.getLogger("desktop_harness.app_ast")
@@ -262,9 +263,25 @@ class AppProfile:
     recipes: Dict[str, AppRecipe] = field(default_factory=dict)
     domain_hints: Dict[str, Any] = field(default_factory=dict)
 
+    @staticmethod
+    def _state_specificity(state: AppState) -> Tuple[int, int, int, int]:
+        """Higher score = more specific state predicate (modals & control-rich predicates checked first)."""
+        pred = state.predicate
+        return (
+            1 if state.is_modal else 0,
+            len(pred.has_controls),
+            (1 if pred.title_regex else 0) + (1 if pred.title_contains else 0),
+            pred.min_controls,
+        )
+
     def classify_state(self, window_name: str, elements: List[Dict[str, Any]]) -> Optional[str]:
-        """Evaluates predicates to identify current AppState ID."""
-        for state_id, state in self.states.items():
+        """Evaluates predicates in specificity order (modal & strict states first) to identify current AppState ID."""
+        ordered_states = sorted(
+            self.states.items(),
+            key=lambda item: self._state_specificity(item[1]),
+            reverse=True,
+        )
+        for state_id, state in ordered_states:
             if state.predicate.evaluate(window_name, elements):
                 return state_id
         return None
@@ -296,11 +313,11 @@ class AppProfile:
                         adj[s_id].append((final_s, recipe_id))
 
         # BFS queue: (current_state, path_of_recipe_ids)
-        queue: List[Tuple[str, List[str]]] = [(from_state, [])]
+        queue: Deque[Tuple[str, List[str]]] = deque([(from_state, [])])
         visited: Set[str] = {from_state}
 
         while queue:
-            curr_state, path = queue.pop(0)
+            curr_state, path = queue.popleft()
             if curr_state == to_state:
                 return path
 
@@ -316,7 +333,6 @@ class AppProfile:
         Validates the mathematical graph structure of the App-AST profile.
         Detects missing state references, dead ends, orphan states, and recipe parameter integrity.
         """
-        issues: List[str] = []
         missing_states: List[str] = []
         missing_recipes: List[str] = []
         orphan_states: List[str] = []
@@ -336,6 +352,11 @@ class AppProfile:
             if r.initial_state in self.states and r.expected_final_state in self.states:
                 out_degree[r.initial_state] += 1
                 in_degree[r.expected_final_state] += 1
+            elif not r.initial_state and r.expected_final_state in self.states:
+                for s_id, s_obj in self.states.items():
+                    if r_id in s_obj.available_recipes:
+                        out_degree[s_id] += 1
+                        in_degree[r.expected_final_state] += 1
 
             # Lint step parameter variables against declared parameters
             declared = set(r.parameter_names)

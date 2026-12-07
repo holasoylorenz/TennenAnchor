@@ -1,13 +1,22 @@
 """
 Unified Actuation Controller for Windows Desktop Automation.
-Provides safe, DPI-aware mouse and keyboard actions with window focus management and fail-safe recovery.
+Provides safe, DPI-aware mouse and keyboard actions with window focus management,
+clipboard-preserving text injection, and fail-safe recovery.
 """
 
-import time
-import logging
-from typing import Dict, Any, List, Optional, Tuple
+from __future__ import annotations
 
-from core.dpi import init_dpi_awareness, transform_to_screen_coords, is_coordinate_within_screen
+import ctypes
+import logging
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from core.dpi import (
+    get_screen_metrics,
+    init_dpi_awareness,
+    is_coordinate_within_screen,
+    transform_to_screen_coords,
+)
 from core.safety import validate_target_action
 
 logger = logging.getLogger("desktop_harness.controller")
@@ -27,6 +36,14 @@ class DesktopController:
             pass
 
     @staticmethod
+    def get_foreground_hwnd() -> int:
+        """Returns the current Win32 foreground window handle (HWND), or 0 if unavailable."""
+        try:
+            return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        except Exception:
+            return 0
+
+    @staticmethod
     def is_window_or_descendant(fg: int, target_hwnd: int) -> bool:
         """Returns True if fg is target_hwnd or an owned/child dialog or same process."""
         if not fg or not target_hwnd:
@@ -34,7 +51,6 @@ class DesktopController:
         if fg == target_hwnd:
             return True
 
-        import ctypes
         from ctypes import wintypes
         user32 = ctypes.windll.user32
 
@@ -62,14 +78,15 @@ class DesktopController:
     def force_focus_window(self, hwnd: int, allow_descendant: bool = False) -> bool:
         """
         Robust Win32 foreground attachment.
-        Attaches thread input queues, un-minimizes window, and asserts focus.
+        Attaches thread input queues, un-minimizes only if minimized (preserving maximized state),
+        and asserts foreground focus.
         If allow_descendant is True, already focused modal dialogs belonging to hwnd are preserved.
         """
         try:
-            import win32gui
-            import win32process
             import win32api
             import win32con
+            import win32gui
+            import win32process
 
             fg = win32gui.GetForegroundWindow()
             if fg == hwnd:
@@ -81,26 +98,41 @@ class DesktopController:
             target_tid, _ = win32process.GetWindowThreadProcessId(hwnd)
 
             attached = False
-            if cur_tid != target_tid:
-                win32process.AttachThreadInput(cur_tid, target_tid, True)
-                attached = True
+            if cur_tid != target_tid and target_tid:
+                try:
+                    win32process.AttachThreadInput(cur_tid, target_tid, True)
+                    attached = True
+                except Exception:
+                    attached = False
 
             try:
                 # Simulate menu key press to unblock SetForegroundWindow
                 win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
                 win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
-                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                if win32gui.IsIconic(hwnd):
+                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                else:
+                    win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
                 win32gui.SetForegroundWindow(hwnd)
                 time.sleep(0.05)
                 return True
             finally:
                 if attached:
-                    win32process.AttachThreadInput(cur_tid, target_tid, False)
+                    try:
+                        win32process.AttachThreadInput(cur_tid, target_tid, False)
+                    except Exception:
+                        pass
         except Exception as e:
             logger.debug("force_focus_window failed for hwnd %s: %s", hwnd, e)
             return False
 
-    def click(self, x: int, y: int, button: str = "left") -> Dict[str, Any]:
+    def click(
+        self,
+        x: int,
+        y: int,
+        button: str = "left",
+        target_hwnd: Optional[int] = None,
+    ) -> Dict[str, Any]:
         """Performs mouse click at physical screen coordinate (x, y)."""
         import pyautogui
 
@@ -109,6 +141,9 @@ class DesktopController:
                 "status": "error",
                 "error": f"Coordinates ({x}, {y}) are outside physical desktop boundaries.",
             }
+
+        if target_hwnd:
+            self.force_focus_window(target_hwnd, allow_descendant=True)
 
         try:
             if button == "double":
@@ -136,6 +171,7 @@ class DesktopController:
         button: str = "left",
         duration: float = 0.45,
         hover_ms: int = 80,
+        target_hwnd: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Visually natural mouse actuation: glides the cursor smoothly to (x, y) using an
@@ -148,6 +184,9 @@ class DesktopController:
                 "status": "error",
                 "error": f"Coordinates ({x}, {y}) are outside physical desktop boundaries.",
             }
+
+        if target_hwnd:
+            self.force_focus_window(target_hwnd, allow_descendant=True)
 
         try:
             pyautogui.moveTo(x, y, duration=duration, tween=getattr(pyautogui, "easeInOutQuad", None))
@@ -191,8 +230,19 @@ class DesktopController:
             return {"status": "error", "error": str(e)}
 
     def drag(self, start_x: int, start_y: int, end_x: int, end_y: int) -> Dict[str, Any]:
-        """Drags mouse from start to end coordinates."""
+        """Drags mouse from start to end coordinates after validating desktop bounds."""
         import pyautogui
+
+        if not is_coordinate_within_screen(start_x, start_y):
+            return {
+                "status": "error",
+                "error": f"Start coordinates ({start_x}, {start_y}) are outside physical desktop boundaries.",
+            }
+        if not is_coordinate_within_screen(end_x, end_y):
+            return {
+                "status": "error",
+                "error": f"End coordinates ({end_x}, {end_y}) are outside physical desktop boundaries.",
+            }
 
         try:
             pyautogui.moveTo(start_x, start_y)
@@ -221,6 +271,50 @@ class DesktopController:
         except Exception as e:
             return {"status": "error", "error": str(e)}
 
+    @staticmethod
+    def _clipboard_paste(text: str) -> bool:
+        """
+        Pastes text via native Win32 clipboard (win32clipboard) while preserving
+        and restoring any prior Unicode clipboard text. Avoids external pyperclip dependency
+        and keyboard layout mangling (e.g., DEU/AZERTY keyboards).
+        """
+        import pyautogui
+        import win32clipboard
+        import win32con
+
+        prev_text: Optional[str] = None
+        had_text = False
+        try:
+            win32clipboard.OpenClipboard()
+            try:
+                if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
+                    prev_text = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
+                    had_text = True
+                win32clipboard.EmptyClipboard()
+                win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, text)
+            finally:
+                win32clipboard.CloseClipboard()
+
+            time.sleep(0.05)
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(0.12)
+            return True
+        except Exception as e:
+            logger.debug("Native win32clipboard paste failed: %s", e)
+            return False
+        finally:
+            if had_text and prev_text is not None:
+                try:
+                    time.sleep(0.12)
+                    win32clipboard.OpenClipboard()
+                    try:
+                        win32clipboard.EmptyClipboard()
+                        win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, prev_text)
+                    finally:
+                        win32clipboard.CloseClipboard()
+                except Exception:
+                    pass
+
     def type_text(
         self,
         text: str,
@@ -230,8 +324,8 @@ class DesktopController:
     ) -> Dict[str, Any]:
         """
         Types or pastes text with optional enter key. Focuses target window if hwnd is provided.
-        Uses clipboard paste if use_paste=True or if text contains file path characters,
-        avoiding character drops or layout mangling (e.g. on German DEU keyboards).
+        Automatically uses clipboard-preserving paste for paths, URLs, multiline strings,
+        or non-ASCII/layout-sensitive symbols to prevent character drops and keyboard-layout mangling.
         """
         import pyautogui
 
@@ -239,13 +333,17 @@ class DesktopController:
             self.force_focus_window(target_hwnd, allow_descendant=True)
 
         is_path_like = (":\\" in text) or (":/" in text) or ("\\" in text) or ("/" in text and len(text) > 3)
-        if use_paste or is_path_like:
-            try:
-                import pyperclip
-                pyperclip.copy(text)
-                time.sleep(0.05)
-                pyautogui.hotkey("ctrl", "v")
-                time.sleep(0.05)
+        needs_layout_safe_paste = (
+            use_paste
+            or is_path_like
+            or ("\n" in text)
+            or ("\r" in text)
+            or any(ord(ch) > 127 for ch in text)
+            or any(ch in text for ch in ("@", "{", "}", "[", "]", "|", "~", "^", "`", ":", ";", "="))
+        )
+
+        if needs_layout_safe_paste:
+            if self._clipboard_paste(text):
                 if press_enter:
                     pyautogui.press("enter")
                 return {
@@ -254,8 +352,6 @@ class DesktopController:
                     "length": len(text),
                     "pressed_enter": press_enter,
                 }
-            except Exception as e:
-                logger.debug("Clipboard paste fallback to typewrite: %s", e)
 
         try:
             pyautogui.typewrite(text, interval=0.015)
@@ -275,13 +371,16 @@ class DesktopController:
     def hotkey(self, keys: List[str], target_hwnd: Optional[int] = None) -> Dict[str, Any]:
         """
         Presses a combination of keys (e.g. ['win', 'r'], ['ctrl', 'c'], ['alt', 'tab']).
-        Enforces safety filters to prevent terminating the AGY CLI session.
+        Enforces safety filters to prevent terminating the host terminal session.
         """
         import pyautogui
 
         safe, reason = validate_target_action(target_hwnd, "hotkey", keys)
         if not safe:
             return {"status": "error", "error": reason}
+
+        if not isinstance(keys, (list, tuple)) or not keys or any(not isinstance(k, str) or not k.strip() for k in keys):
+            return {"status": "error", "error": "'keys' must be a non-empty array of key strings (e.g. ['ctrl', 's'])."}
 
         if target_hwnd:
             self.force_focus_window(target_hwnd, allow_descendant=True)
@@ -296,9 +395,12 @@ class DesktopController:
         except Exception as e:
             return {"status": "error", "error": str(e)}
 
-    def press_key(self, key: str) -> Dict[str, Any]:
+    def press_key(self, key: str, target_hwnd: Optional[int] = None) -> Dict[str, Any]:
         """Presses a single key (e.g. 'enter', 'esc', 'tab', 'backspace')."""
         import pyautogui
+
+        if target_hwnd:
+            self.force_focus_window(target_hwnd, allow_descendant=True)
 
         k = key.strip().lower()
         try:
@@ -314,11 +416,16 @@ class DesktopController:
         params: Dict[str, Any],
         cache: Optional[Dict[int, Dict[str, Any]]] = None,
         reference_rect: Optional[Tuple[int, int, int, int]] = None,
+        img_size: Optional[Tuple[int, int]] = None,
     ) -> Optional[Tuple[int, int]]:
         """
         Resolves physical screen (x, y) from either:
         1. element_id: looked up in cache (#ID from desktop_inspect)
         2. coordinates: {x, y} with optional is_normalized: True ([0, 1000] vision space)
+           or is_image_pixels: True (downscaled Tier 2 image pixel space).
+
+        Note: `reference_rect` uses `(left, top, width, height)` format, consistent with
+        `EdgeUIAParser`, `ScreenshotEscalator`, and `transform_to_screen_coords`.
         """
         element_id = params.get("element_id")
         if element_id is not None:
@@ -330,20 +437,25 @@ class DesktopController:
             return None
 
         coords = params.get("coordinates")
-        if coords and "x" in coords and "y" in coords:
-            raw_x = float(coords["x"])
-            raw_y = float(coords["y"])
-            is_norm = coords.get("is_normalized", False)
+        if isinstance(coords, dict) and "x" in coords and "y" in coords:
+            try:
+                raw_x = float(coords["x"])
+                raw_y = float(coords["y"])
+            except (TypeError, ValueError):
+                logger.warning("Invalid coordinate values: %r", coords)
+                return None
+            is_norm = bool(coords.get("is_normalized", False))
+            is_img_px = bool(coords.get("is_image_pixels", False))
 
             if is_norm:
-                if reference_rect:
-                    rx1, ry1, rx2, ry2 = reference_rect
-                    w = rx2 - rx1
-                    h = ry2 - ry1
-                    px = int(rx1 + (raw_x / 1000.0) * w)
-                    py = int(ry1 + (raw_y / 1000.0) * h)
-                    return (px, py)
-                return transform_to_screen_coords(raw_x, raw_y, is_normalized=True)
+                rect = reference_rect
+                if rect is None:
+                    metrics = get_screen_metrics()
+                    rect = (metrics["left"], metrics["top"], metrics["width"], metrics["height"])
+                return transform_to_screen_coords(raw_x, raw_y, rect, is_normalized=True)
+
+            if is_img_px and reference_rect is not None and img_size is not None:
+                return transform_to_screen_coords(raw_x, raw_y, reference_rect, img_size=img_size, is_normalized=False)
 
             return (int(raw_x), int(raw_y))
 
@@ -356,16 +468,25 @@ class DesktopController:
         target_hwnd: Optional[int] = None,
         cache: Optional[Dict[int, Dict[str, Any]]] = None,
         reference_rect: Optional[Tuple[int, int, int, int]] = None,
+        img_size: Optional[Tuple[int, int]] = None,
     ) -> Dict[str, Any]:
         """
         Unified action dispatcher handling all desktop actuation requests.
         Maps action strings ('click', 'double_click', 'right_click', 'move', 'drag',
         'scroll', 'type', 'hotkey', 'press_key') directly to controller methods.
         """
+        if not isinstance(action, str) or not action.strip():
+            return {"status": "error", "error": "Invalid 'action': must be a non-empty string."}
+
         act = action.lower().strip()
 
         if act in ("click", "double_click", "right_click", "move", "smooth_click"):
-            coords = self.resolve_coordinates(params, cache=cache, reference_rect=reference_rect)
+            coords = self.resolve_coordinates(
+                params,
+                cache=cache,
+                reference_rect=reference_rect,
+                img_size=img_size,
+            )
             if not coords:
                 return {
                     "status": "error",
@@ -381,38 +502,62 @@ class DesktopController:
             elif act == "right_click":
                 btn = "right"
 
-            smooth = params.get("smooth", False) or act == "smooth_click"
-            duration = float(params.get("duration", 0.45))
-            hover_ms = int(params.get("hover_ms", 80))
+            smooth = bool(params.get("smooth", False)) or act == "smooth_click"
+            try:
+                duration = float(params.get("duration", 0.45))
+                hover_ms = int(params.get("hover_ms", 80))
+            except (TypeError, ValueError):
+                return {"status": "error", "error": "Invalid 'duration' or 'hover_ms': must be numeric."}
 
             if act == "move":
                 res = self.move_cursor(coords[0], coords[1])
             elif smooth:
                 res = self.smooth_glide_and_click(
-                    coords[0], coords[1], button=btn, duration=duration, hover_ms=hover_ms
+                    coords[0], coords[1], button=btn, duration=duration, hover_ms=hover_ms, target_hwnd=target_hwnd
                 )
             else:
-                res = self.click(coords[0], coords[1], button=btn)
+                res = self.click(coords[0], coords[1], button=btn, target_hwnd=target_hwnd)
 
             if res.get("status") != "ok":
                 return {"status": "error", "error": res.get("error", "Click failed")}
             return {"status": "ok", "message": f"Success: {act} at ({coords[0]}, {coords[1]})", "coords": coords}
 
         elif act == "drag":
-            coords_dict = params.get("coordinates", {})
-            start_x = int(coords_dict.get("start_x", 0))
-            start_y = int(coords_dict.get("start_y", 0))
-            end_x = int(coords_dict.get("end_x", 0))
-            end_y = int(coords_dict.get("end_y", 0))
-            return self.drag(start_x, start_y, end_x, end_y)
+            coords_dict = params.get("coordinates")
+            required_keys = ("start_x", "start_y", "end_x", "end_y")
+            if not isinstance(coords_dict, dict) or not all(k in coords_dict for k in required_keys):
+                return {
+                    "status": "error",
+                    "error": "Drag requires coordinates dict with 'start_x', 'start_y', 'end_x', and 'end_y'.",
+                }
+            try:
+                sx = int(coords_dict["start_x"])
+                sy = int(coords_dict["start_y"])
+                ex = int(coords_dict["end_x"])
+                ey = int(coords_dict["end_y"])
+            except (TypeError, ValueError):
+                return {"status": "error", "error": "Drag coordinates ('start_x', 'start_y', 'end_x', 'end_y') must be numeric."}
+            return self.drag(sx, sy, ex, ey)
 
         elif act == "scroll":
-            direction = params.get("scroll_direction", "down")
-            clicks = int(params.get("scroll_clicks", 3))
+            raw_dir = params.get("scroll_direction", "down")
+            if not isinstance(raw_dir, str) or raw_dir.lower().strip() not in ("up", "down"):
+                return {"status": "error", "error": "Invalid 'scroll_direction': must be 'up' or 'down'."}
+            direction = raw_dir.lower().strip()
+            try:
+                clicks = int(params.get("scroll_clicks", 3))
+            except (TypeError, ValueError):
+                return {"status": "error", "error": "Invalid 'scroll_clicks': must be an integer."}
             return self.scroll(clicks=clicks, direction=direction)
 
         elif act in ("type", "type_text"):
-            text = params.get("text", "")
+            raw_text = params.get("text")
+            if raw_text is None:
+                text = ""
+            elif not isinstance(raw_text, str):
+                return {"status": "error", "error": "'text' must be a string."}
+            else:
+                text = raw_text
             press_enter = bool(params.get("press_enter", False))
             res = self.type_text(text, press_enter=press_enter, target_hwnd=target_hwnd)
             if res.get("status") != "ok":
@@ -420,22 +565,24 @@ class DesktopController:
             return {"status": "ok", "message": f"Success: Typed {len(text)} characters (Enter={press_enter})"}
 
         elif act == "hotkey":
-            keys = params.get("keys", [])
-            if not keys:
-                return {"status": "error", "error": "'keys' array required for hotkey action (e.g. ['ctrl', 's'])."}
-            res = self.hotkey(keys, target_hwnd=target_hwnd)
+            keys = params.get("keys")
+            safe, reason = validate_target_action(target_hwnd, "hotkey", keys)
+            if not safe:
+                return {"status": "error", "error": reason}
+            if not isinstance(keys, (list, tuple)) or not keys or any(not isinstance(k, str) or not k.strip() for k in keys):
+                return {"status": "error", "error": "'keys' must be a non-empty array of key strings (e.g. ['ctrl', 's'])."}
+            res = self.hotkey(list(keys), target_hwnd=target_hwnd)
             if res.get("status") != "ok":
                 return {"status": "error", "error": res.get("error", "Hotkey failed")}
-            return {"status": "ok", "message": f"Success: Pressed hotkey {keys}"}
+            return {"status": "ok", "message": f"Success: Pressed hotkey {list(keys)}"}
 
         elif act == "press_key":
-            key = params.get("key", "") or params.get("target", "")
-            if not key:
-                return {"status": "error", "error": "'key' required for press_key action (e.g. 'enter')."}
-            res = self.press_key(key)
+            key = params.get("key") or params.get("target") or ""
+            if not isinstance(key, str) or not key.strip():
+                return {"status": "error", "error": "'key' must be a non-empty string for press_key action (e.g. 'enter')."}
+            res = self.press_key(key, target_hwnd=target_hwnd)
             if res.get("status") != "ok":
                 return {"status": "error", "error": res.get("error", "Key press failed")}
             return {"status": "ok", "message": f"Success: Pressed key '{key}'"}
 
         return {"status": "error", "error": f"Unknown action: '{action}'"}
-

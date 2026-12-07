@@ -5,10 +5,12 @@ from policies.nodes import (
     BehaviorNode,
     ConditionNode,
     ExecutionContext,
+    JevDecisionNode,
     NodeStatus,
     SelectorNode,
     SequenceNode,
     VerifyNode,
+    safe_eval_expression,
 )
 from policies.engine import PolicyEngine
 
@@ -17,9 +19,11 @@ __all__ = [
     "BehaviorNode",
     "ConditionNode",
     "ExecutionContext",
+    "JevDecisionNode",
     "NodeStatus",
     "PolicyEngine",
     "SelectorNode",
     "SequenceNode",
     "VerifyNode",
+    "safe_eval_expression",
 ]

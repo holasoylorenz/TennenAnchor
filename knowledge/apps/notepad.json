@@ -20,7 +20,7 @@
       "name": "Editor Active",
       "description": "Notepad is open with a text buffer ready for typing, editing, or viewing.",
       "predicate": {
-        "title_contains": "Notepad",
+        "title_regex": "(Notepad|Editor)",
         "min_controls": 0
       },
       "available_recipes": ["save_document", "new_document"]

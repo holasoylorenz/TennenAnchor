@@ -147,7 +147,7 @@ Measurements reflect end-to-end execution from invocation to structured percepti
 
 | Perception Tier | Median Latency | P95 Latency | Mechanism |
 | :--- | :--- | :--- | :--- |
-| **Tier 1: Edge UIA Tree Crawl** | **{lat['tier1_edge_median']} ms** | **{lat['tier1_edge_p95']} ms** | In-process Win32 UIA WalkControl (Depth 4) |
+| **Tier 1: Edge UIA Tree Crawl** | **{lat['tier1_edge_median']} ms** | **{lat['tier1_edge_p95']} ms** | In-process Win32 UIA WalkControl (Depth 8) |
 | **Tier 2: Visual Escalation** | **{lat['tier2_vision_median']} ms** | **{lat['tier2_vision_p95']} ms** | `mss` capture + Lanczos downscaling (1280px) |
 | **App-AST State Matching** | **< 2.5 ms** | **< 4.0 ms** | In-memory boolean predicate evaluation |
 
@@ -185,7 +185,7 @@ Simulated workload: Multi-step engineering workflow (e.g. open schematic $\\to$ 
 To re-run these benchmarks on any machine:
 
 ```powershell
-py -3 scripts/run_benchmarks.py
+py -3 harness.py benchmark
 ```
 """
     return content

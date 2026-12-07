@@ -77,8 +77,17 @@ TOOLS: List[Dict[str, Any]] = [
                             "default": False,
                             "description": "Set True if coordinates are in [0, 1000] space (Gemini vision grounding).",
                         },
+                        "is_image_pixels": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Set True if coordinates are in downscaled Tier 2 image pixel space.",
+                        },
+                        "start_x": {"type": "number", "description": "Start X coordinate for 'drag' action."},
+                        "start_y": {"type": "number", "description": "Start Y coordinate for 'drag' action."},
+                        "end_x": {"type": "number", "description": "End X coordinate for 'drag' action."},
+                        "end_y": {"type": "number", "description": "End Y coordinate for 'drag' action."},
                     },
-                    "description": "Coordinates for mouse action if element_id is not used.",
+                    "description": "Coordinates for mouse action if element_id is not used (use start_x/start_y/end_x/end_y for 'drag').",
                 },
                 "text": {
                     "type": "string",
@@ -128,6 +137,24 @@ TOOLS: List[Dict[str, Any]] = [
                     "description": "Action type to perform.",
                 },
                 "element_id": {"type": "integer", "description": "Element #ID to target."},
+                "coordinates": {
+                    "type": "object",
+                    "properties": {
+                        "x": {"type": "number", "description": "X coordinate."},
+                        "y": {"type": "number", "description": "Y coordinate."},
+                        "is_normalized": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Set True if coordinates are in [0, 1000] space.",
+                        },
+                        "is_image_pixels": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Set True if coordinates are in downscaled Tier 2 image pixel space.",
+                        },
+                    },
+                    "description": "Coordinates for mouse action if element_id is not used.",
+                },
                 "text": {"type": "string", "description": "Text to type."},
                 "press_enter": {"type": "boolean", "default": False},
                 "keys": {"type": "array", "items": {"type": "string"}},
@@ -214,7 +241,10 @@ TOOLS: List[Dict[str, Any]] = [
             "Synthesizes an LTspice schematic (.asc) with DRC-verified orthogonal layout, "
             "planar feedback routing, and simulation directives. "
             "Supports 'bandpass_filter', 'sallen_key_hpf', 'rc_filter', 'buck_boost', 'cmos_ota', 'small_signal_ota', "
-            "'voltage_reference', 'bjt_amplifier', and 'hierarchical_filter'."
+            "'voltage_reference', 'bjt_amplifier', 'wien_bridge_oscillator', 'hierarchical_filter', "
+            "'pll_synthesizer' (3-level hierarchical Type-II PLL), 'instrumentation_afe' "
+            "(3-level hierarchical 3-op-amp INA + Butterworth AAF), and 'pipelined_adc' "
+            "(3-level hierarchical 5-bit 3x 1.5-bit/stage + 2-bit flash pipelined ADC)."
         ),
         "inputSchema": {
             "type": "object",
@@ -230,7 +260,11 @@ TOOLS: List[Dict[str, Any]] = [
                         "small_signal_ota",
                         "voltage_reference",
                         "bjt_amplifier",
+                        "wien_bridge_oscillator",
                         "hierarchical_filter",
+                        "pll_synthesizer",
+                        "instrumentation_afe",
+                        "pipelined_adc",
                     ],
                     "default": "bandpass_filter",
                     "description": "Circuit topology type to synthesize.",

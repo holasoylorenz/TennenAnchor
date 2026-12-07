@@ -1,7 +1,7 @@
 """
 Model Context Protocol (MCP) Server for Windows Desktop Automation.
 Exposes high-efficiency desktop tools, App-AST state graphs, verified action recipes,
-and struggle/friction tracking to Antigravity CLI (AGY CLI).
+declarative Behavior Tree policies, EDA circuit synthesis/linting, and friction tracking.
 Strictly adheres to stdio JSON-RPC 2.0 with stream isolation (all logs to stderr).
 """
 
@@ -12,17 +12,24 @@ import logging
 import os
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Union
+
+SERVER_VERSION = "1.2.0"
 
 # Stream isolation: stdout for JSON-RPC only, logs to stderr
-sys.stdout.reconfigure(encoding="utf-8")
-sys.stderr.reconfigure(encoding="utf-8")
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8")
 
 logging.basicConfig(
     level=logging.INFO,
     format="[%(asctime)s] [%(levelname)s] [desktop_mcp] %(message)s",
     stream=sys.stderr,
 )
+logging.getLogger("comtypes").setLevel(logging.WARNING)
 logger = logging.getLogger("desktop_mcp")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -31,12 +38,13 @@ if BASE_DIR not in sys.path:
 
 from actuation.controller import DesktopController
 from core.app_ast import ProfileRegistry
-from core.dpi import init_dpi_awareness, transform_to_screen_coords
+from core.dpi import init_dpi_awareness
+from core.mcp_schemas import TOOLS
 from core.playbook_runner import PlaybookRunner
-from core.safety import validate_target_action
 from core.struggle_tracker import StruggleTracker
 from perception.edge_parser import EdgeUIAParser
 from perception.screenshot_escalator import ScreenshotEscalator
+from policies.engine import PolicyEngine
 
 # Initialize subsystems
 init_dpi_awareness()
@@ -46,6 +54,7 @@ controller = DesktopController()
 registry = ProfileRegistry()
 tracker = StruggleTracker()
 runner = PlaybookRunner(controller=controller, parser=parser, tracker=tracker, registry=registry)
+policy_engine = PolicyEngine(tracker=tracker, controller=controller, parser=parser)
 
 # Cache latest state
 LATEST_STATE: Dict[str, Any] = {
@@ -57,13 +66,12 @@ LATEST_STATE: Dict[str, Any] = {
     "last_escalation": None,
 }
 
-from core.mcp_schemas import TOOLS
-
 
 def handle_desktop_inspect(params: Dict[str, Any]) -> str:
     """Handles Tier 1 edge inspection."""
     query = params.get("query")
-    res = parser.parse_active_window(query=query)
+    mode = params.get("mode", "summary")
+    res = parser.parse_active_window(query=query, mode=mode)
 
     LATEST_STATE["tier"] = 1
     LATEST_STATE["window_name"] = res.get("window", "")
@@ -76,44 +84,52 @@ def handle_desktop_inspect(params: Dict[str, Any]) -> str:
 def handle_desktop_escalate(params: Dict[str, Any]) -> Union[str, List[Dict[str, Any]]]:
     """Handles Tier 2 visual escalation, returning standard MCP image content and metadata."""
     target = params.get("target", "active_window")
-    hwnd = LATEST_STATE.get("hwnd")
-    res = escalator.capture(target=target, hwnd=hwnd)
+    # Pass hwnd=None so active_window captures the live foreground window rather than a stale cached HWND
+    res = escalator.capture(target=target, hwnd=None)
 
     if res.get("status") == "ok":
         LATEST_STATE["tier"] = 2
         LATEST_STATE["rect"] = res.get("original_rect")
         LATEST_STATE["last_escalation"] = res
+        if target == "active_window":
+            fg_hwnd = controller.get_foreground_hwnd()
+            if fg_hwnd:
+                LATEST_STATE["hwnd"] = fg_hwnd
 
     return ScreenshotEscalator.format_content(res)
-
 
 
 def handle_desktop_act(params: Dict[str, Any]) -> str:
     """Handles unified actuation via controller.execute_action."""
     action = params.get("action", "")
+    last_esc = LATEST_STATE.get("last_escalation") or {}
+    img_size = last_esc.get("scaled_size") if LATEST_STATE.get("tier") == 2 else None
     res = controller.execute_action(
         action=action,
         params=params,
         target_hwnd=LATEST_STATE.get("hwnd"),
         cache=parser.last_cache,
         reference_rect=LATEST_STATE.get("rect"),
+        img_size=img_size,
     )
     if res.get("status") == "ok":
         return res.get("message", f"Success: {action}")
-    elif action in ("drag", "scroll", "press_key"):
-        return f"{action.capitalize()} result: {res.get('status')} {res.get('error', '')}"
-    return f"Actuation failed: {res.get('error', 'Unknown error')}"
-
+    return f"Actuation failed: {res.get('error') or res.get('status', 'Unknown error')}"
 
 
 def handle_desktop_step(params: Dict[str, Any]) -> str:
     """Executes action, pauses for UI settle, and returns new foreground state in 1 turn."""
     act_summary = handle_desktop_act(params)
 
-    wait_ms = params.get("wait_ms", 250)
+    try:
+        wait_ms = int(params.get("wait_ms", 250))
+    except (TypeError, ValueError):
+        wait_ms = 250
     time.sleep(max(50, wait_ms) / 1000.0)
 
     inspect_res = parser.parse_active_window()
+    LATEST_STATE["tier"] = 1
+    LATEST_STATE["window_name"] = inspect_res.get("window", "")
     LATEST_STATE["hwnd"] = inspect_res.get("hwnd")
     LATEST_STATE["rect"] = inspect_res.get("rect")
 
@@ -143,9 +159,9 @@ def handle_app_execute_recipe(params: Dict[str, Any]) -> str:
     res = runner.execute(
         profile=profile,
         recipe_id=recipe_id,
-        params=params.get("params", {}),
+        params=params.get("params") or {},
         hwnd=LATEST_STATE.get("hwnd"),
-        record=params.get("record", False),
+        record=bool(params.get("record", False)),
     )
     if res.get("pinned_hwnd"):
         LATEST_STATE["hwnd"] = res.get("pinned_hwnd")
@@ -178,8 +194,8 @@ def handle_app_record_struggle(params: Dict[str, Any]) -> str:
 def handle_app_design_circuit(params: Dict[str, Any]) -> str:
     """Synthesizes an LTspice schematic and saves it to disk."""
     from core.circuit_builder import synthesize_circuit_topology
-    circuit_type = params.get("circuit_type", "rc_filter")
-    c_params = params.get("params", {}) or {}
+    circuit_type = params.get("circuit_type") or "bandpass_filter"
+    c_params = params.get("params") or {}
     out_path = params.get("output_path")
     res = synthesize_circuit_topology(circuit_type=circuit_type, params=c_params, output_path=out_path)
     if res.get("status") == "ok":
@@ -189,13 +205,49 @@ def handle_app_design_circuit(params: Dict[str, Any]) -> str:
 
 def handle_app_lint_circuit(params: Dict[str, Any]) -> str:
     """Validates an LTspice schematic for floating pins, collisions, and clean layout."""
+    from pathlib import Path
     from core.circuit_linter import CircuitLinter, format_lint_report
     path_str = params.get("path", "")
     if not path_str:
         return "Error: 'path' parameter is required."
     linter = CircuitLinter()
     res = linter.lint_file(path_str)
-    return format_lint_report(res)
+    report = format_lint_report(res)
+    if res.get("status") == "ok":
+        asc_path = Path(res["file"])
+        has_local_blocks = any(
+            (asc_path.parent / f"{line.strip().split()[1].replace('.asy', '').split(chr(92))[-1]}.asy").exists()
+            for line in asc_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if line.strip().upper().startswith("SYMBOL ") and len(line.strip().split()) >= 2
+        )
+        if has_local_blocks:
+            h_res = linter.lint_hierarchy(asc_path)
+            if h_res.get("status") == "ok":
+                report += (
+                    f"\n\n[HIERARCHICAL LINT SUMMARY]\n"
+                    f"Sheets        : {h_res['sheets_count']} (Max Depth: {h_res['max_depth']})\n"
+                    f"Min Score     : {h_res['min_quality_score']}/100\n"
+                    f"Port Parity   : {'PASSED (0 mismatches)' if not h_res['port_mismatches'] else h_res['port_mismatches']}"
+                )
+    return report
+
+
+def _resolve_policy_hwnd(policy_id: str) -> Optional[int]:
+    """Resolves a valid HWND matching the policy's target domain without leaking stale cross-app handles."""
+    entry = policy_engine.load_policy(policy_id)
+    cached_hwnd = LATEST_STATE.get("hwnd")
+    if entry:
+        domain = entry.get("data", {}).get("domain")
+        profile = registry.get(domain) if isinstance(domain, str) and domain else None
+        if profile:
+            if cached_hwnd:
+                try:
+                    if runner.broker.hwnd_matches_profile(cached_hwnd, profile) is True:
+                        return cached_hwnd
+                except Exception:
+                    pass
+            return runner.broker.find_app_window(profile)
+    return controller.get_foreground_hwnd() or cached_hwnd
 
 
 def handle_policy_execute(params: Dict[str, Any]) -> str:
@@ -203,9 +255,12 @@ def handle_policy_execute(params: Dict[str, Any]) -> str:
     policy_id = params.get("policy_id", "")
     if not policy_id:
         return "Error: 'policy_id' is required."
-    from policies.engine import PolicyEngine
-    engine = PolicyEngine()
-    res = engine.execute(policy_id=policy_id, params=params.get("params", {}))
+    target_hwnd = _resolve_policy_hwnd(policy_id)
+    res = policy_engine.execute(
+        policy_id=policy_id,
+        params=params.get("params") or {},
+        hwnd=target_hwnd,
+    )
     return PolicyEngine.format_result(res)
 
 
@@ -223,11 +278,42 @@ TOOL_HANDLERS: Dict[str, Any] = {
 }
 
 
-def process_json_rpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+_ERROR_OUTPUT_PREFIXES = (
+    "Error:",
+    "Actuation failed:",
+    "Step Action: Actuation failed:",
+    "[RECIPE FAILED]:",
+    "[POLICY EXECUTION FAILED:",
+    "[ESCALATION FAILED]:",
+)
 
-    """Processes incoming JSON-RPC 2.0 requests from AGY CLI."""
+
+def _is_error_output(raw_out: Any) -> bool:
+    """Returns True when a tool handler returned an error message string."""
+    return isinstance(raw_out, str) and raw_out.startswith(_ERROR_OUTPUT_PREFIXES)
+
+
+def process_json_rpc(request: Any) -> Optional[Dict[str, Any]]:
+    """Processes incoming JSON-RPC 2.0 requests per MCP specification."""
+    if not isinstance(request, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request: expected JSON object."},
+        }
+
     method = request.get("method")
+    is_notification = "id" not in request
     msg_id = request.get("id")
+
+    if not isinstance(method, str) or not method:
+        if is_notification:
+            return None
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "error": {"code": -32600, "message": "Invalid Request: missing 'method'."},
+        }
 
     if method == "initialize":
         return {
@@ -238,13 +324,13 @@ def process_json_rpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "capabilities": {"tools": {}},
                 "serverInfo": {
                     "name": "tennenanchor",
-                    "version": "1.2.0",
+                    "version": SERVER_VERSION,
                 },
             },
         }
 
-    elif method == "notifications/initialized":
-        logger.info("AGY CLI initialized connection.")
+    elif method == "notifications/initialized" or method.startswith("notifications/"):
+        logger.info("MCP notification received: %s", method)
         return None
 
     elif method == "ping":
@@ -258,9 +344,22 @@ def process_json_rpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         }
 
     elif method == "tools/call":
-        params = request.get("params", {})
+        params = request.get("params")
+        if not isinstance(params, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32602, "message": "Invalid params: expected object."},
+            }
         tool_name = params.get("name")
-        arguments = params.get("arguments", {})
+        raw_arguments = params.get("arguments")
+        arguments = {} if raw_arguments is None else raw_arguments
+        if not isinstance(arguments, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32602, "message": "Invalid params: 'arguments' must be an object."},
+            }
 
         handler = TOOL_HANDLERS.get(tool_name)
         if not handler:
@@ -272,8 +371,6 @@ def process_json_rpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
         try:
             raw_out = handler(arguments)
-
-
             if isinstance(raw_out, list):
                 content_payload = raw_out
             else:
@@ -284,7 +381,7 @@ def process_json_rpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "id": msg_id,
                 "result": {
                     "content": content_payload,
-                    "isError": False,
+                    "isError": _is_error_output(raw_out),
                 },
             }
         except Exception as e:
@@ -298,6 +395,9 @@ def process_json_rpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 },
             }
 
+    if is_notification:
+        return None
+
     return {
         "jsonrpc": "2.0",
         "id": msg_id,
@@ -307,7 +407,7 @@ def process_json_rpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def main() -> None:
     """Main stdio JSON-RPC server loop."""
-    logger.info("Desktop Control MCP Server v1.1.0 starting on stdio...")
+    logger.info("TennenAnchor Desktop Control MCP Server v%s starting on stdio...", SERVER_VERSION)
 
     for line in sys.stdin:
         line = line.strip()
@@ -322,6 +422,13 @@ def main() -> None:
                 sys.stdout.flush()
         except json.JSONDecodeError as e:
             logger.error("JSON parse error: %s", e)
+            err_resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse error: {e}"},
+            }
+            sys.stdout.write(json.dumps(err_resp) + "\n")
+            sys.stdout.flush()
         except Exception as e:
             logger.exception("Unexpected server loop error: %s", e)
 

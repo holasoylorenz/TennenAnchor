@@ -17,10 +17,11 @@ Supports both:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import inspect
+import logging
 import math
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from eda.schematic_ast import (
     VALID_ROTATIONS,
@@ -334,16 +335,17 @@ def build_buck_boost_schematic(
         value=f"PULSE(0 5 0 10n 10n {t_on_us:.2f}u {t_period_us:.2f}u)",
         windows=["0 24 16 Left 2", "3 24 96 Left 2"]
     )
-    sch.add_wire(224, 400, 416, 400)
-    sch.add_wire(416, 400, 416, 200)
+    sch.add_wire(224, 400, 224, 264)
+    sch.add_wire(224, 264, 304, 264)
     sch.add_wire(224, 480, 224, 512)
     sch.add_flag(224, 512, "0")
 
     # 3. Controlled Power Switch (S1)
-    # Pins: P1 (352, 200), P2 (352, 280), C1 (416, 200), C2 (416, 280)
+    # Native LTspice sw.asy R0 pins: A=(352,200), B=(352,280), NC+=(304,264), NC-=(304,216)
     sch.add_symbol("sw", 352, 184, "R0", inst_name="S1", value="MYSW")
-    sch.add_wire(416, 280, 416, 320)
-    sch.add_flag(416, 320, "0")
+    sch.add_wire(304, 216, 272, 216)
+    sch.add_wire(272, 216, 272, 240)
+    sch.add_flag(272, 240, "0")
 
     # 4. Storage Inductor (L1) - connected between SW node and Ground
     sch.add_symbol("ind", 336, 320, "R0", inst_name="L1", value=f"{l_uh:.0f}u")
@@ -508,8 +510,8 @@ def build_hierarchical_active_filter_schematic(
     # Parallel Feedback Capacitor Cfb along Y=80
     top.add_wire(320, 128, 320, 80)
     top.add_wire(320, 80, 336, 80)
-    # Cfb at (400, 96 R270): Pin A at (336, 80), Pin B at (400, 80)
-    top.add_symbol("cap", 400, 96, "R270", inst_name="Cfb", value=f"{c_fb_pf:.0f}p")
+    # Cfb at (336, 96 R270): Pin A at (336, 80), Pin B at (400, 80)
+    top.add_symbol("cap", 336, 96, "R270", inst_name="Cfb", value=f"{c_fb_pf:.0f}p")
     top.add_wire(400, 80, 480, 80)
     top.add_wire(480, 80, 480, 128)
 
@@ -524,6 +526,7 @@ def build_hierarchical_active_filter_schematic(
     top.add_flag(384, 160, "+15V")
     top.add_wire(384, 272, 384, 304)
     top.add_flag(384, 304, "-15V")
+    _add_dual_rails(top, x_pos=656, y_top=144, rail_v=15.0)
 
     # Directives
     dc_gain = r_fb_k / r_in_k
@@ -541,16 +544,60 @@ def build_hierarchical_active_filter_schematic(
     return top, sub_sch
 
 
+def _fmt_eng(val: float, unit: str = "") -> str:
+    """Formats a positive resistance/capacitance value into clean LTspice engineering notation."""
+    if val >= 1e6:
+        return f"{val / 1e6:.2f}Meg{unit}"
+    if val >= 1e3:
+        return f"{val / 1e3:.2f}k{unit}"
+    if val >= 1.0:
+        return f"{val:.2f}{unit}"
+    if val >= 1e-3:
+        return f"{val * 1e3:.2f}m{unit}"
+    if val >= 1e-6:
+        return f"{val * 1e6:.2f}u{unit}"
+    if val >= 1e-9:
+        return f"{val * 1e9:.2f}n{unit}"
+    return f"{val * 1e12:.2f}p{unit}"
+
+
+def _add_dual_rails(sch: LTspiceSchematic, x_pos: int = 800, y_top: int = 144, rail_v: float = 15.0) -> None:
+    """Adds explicit +rail_v / -rail_v DC supply sources referenced to ground (0)."""
+    # +15V supply
+    sch.add_symbol("voltage", x_pos, y_top, "R0", inst_name="Vpos", value=f"{rail_v:g}")
+    sch.add_wire(x_pos, y_top - 16, x_pos, y_top + 16)
+    sch.add_flag(x_pos, y_top - 16, f"+{int(rail_v)}V")
+    sch.add_wire(x_pos, y_top + 96, x_pos, y_top + 128)
+    sch.add_flag(x_pos, y_top + 128, "0")
+
+    # -15V supply (+ terminal grounded, - terminal = -15V)
+    x_neg = x_pos + 112
+    sch.add_symbol("voltage", x_neg, y_top, "R0", inst_name="Vneg", value=f"{rail_v:g}")
+    sch.add_wire(x_neg, y_top - 16, x_neg, y_top + 16)
+    sch.add_flag(x_neg, y_top - 16, "0")
+    sch.add_wire(x_neg, y_top + 96, x_neg, y_top + 128)
+    sch.add_flag(x_neg, y_top + 128, f"-{int(rail_v)}V")
+
+
 def build_bandpass_filter_schematic(
     f0_khz: float = 1.0,
     q: float = 2.0,
     gain: float = 2.0,
 ) -> LTspiceSchematic:
     """
-    Synthesizes a clean Multiple-Feedback (MFB) 2nd-order Active Bandpass Filter.
-    100% pin-matched and DRC clean.
+    Synthesizes a clean Multiple-Feedback (MFB) 2nd-order Active Bandpass Filter
+    with parametric R1/R2/R3 sizing and +/-15V supply rails.
     """
     sch = LTspiceSchematic(sheet_width=1100, sheet_height=700, grid_size=16)
+
+    f0_hz = max(10.0, float(f0_khz) * 1e3)
+    gain_val = max(0.2, float(gain))
+    q_eff = max(float(q), math.sqrt(gain_val / 2.0 + 0.5))
+    c_val = 10e-9
+    w0 = 2.0 * math.pi * f0_hz
+    r1_ohm = q_eff / (w0 * c_val * gain_val)
+    r2_ohm = q_eff / (w0 * c_val * (2.0 * (q_eff ** 2) - gain_val))
+    r3_ohm = (2.0 * q_eff) / (w0 * c_val)
 
     # 1. OpAmp U1: UniversalOpAmp2 at (544, 240 R0)
     # Left spine at X=512. In+ (512, 256), In- (512, 224), V+ (544, 208), V- (544, 272), OUT (576, 240)
@@ -564,6 +611,7 @@ def build_bandpass_filter_schematic(
     sch.add_flag(544, 160, "+15V")
     sch.add_wire(544, 272, 544, 304)
     sch.add_flag(544, 304, "-15V")
+    _add_dual_rails(sch, x_pos=800, y_top=144, rail_v=15.0)
 
     # 2. Input AC Source at (80, 208 R0): Pin+ (80, 224), Pin- (80, 304)
     sch.add_symbol("voltage", 80, 208, "R0", inst_name="Vin", value="0", value2="AC 1")
@@ -573,13 +621,13 @@ def build_bandpass_filter_schematic(
     sch.add_flag(80, 336, "0")
 
     # 3. Input Resistor R1 (256, 208 R90): Pin B (160, 224), Pin A (240, 224)
-    sch.add_symbol("res", 256, 208, "R90", inst_name="R1", value="10k",
+    sch.add_symbol("res", 256, 208, "R90", inst_name="R1", value=_fmt_eng(r1_ohm),
                    windows=["0 0 56 VBottom 2", "3 32 56 VTop 2"])
     sch.add_wire(240, 224, 272, 224)  # Wire to Node Vx at (272, 224)
 
     # 4. Resistor R2 (from Vx down to GND): Pin A (272, 240), Pin B (272, 320)
     sch.add_wire(272, 224, 272, 240)
-    sch.add_symbol("res", 256, 224, "R0", inst_name="R2", value="1.5k")
+    sch.add_symbol("res", 256, 224, "R0", inst_name="R2", value=_fmt_eng(r2_ohm))
     sch.add_wire(272, 320, 272, 336)
     sch.add_flag(272, 336, "0")
 
@@ -603,7 +651,7 @@ def build_bandpass_filter_schematic(
     # R3 at (608, 128 R90): Pin B (512, 144), Pin A (592, 144)
     sch.add_wire(448, 224, 448, 144)
     sch.add_wire(448, 144, 512, 144)
-    sch.add_symbol("res", 608, 128, "R90", inst_name="R3", value="47k")
+    sch.add_symbol("res", 608, 128, "R90", inst_name="R3", value=_fmt_eng(r3_ohm))
     sch.add_wire(592, 144, 640, 144)
 
     # 8. Output Connection: OpAmp OUT (576, 240) to VOUT
@@ -612,11 +660,13 @@ def build_bandpass_filter_schematic(
     sch.add_flag(704, 240, "VOUT")
 
     # 9. Directives
+    f_start = max(1.0, f0_hz / 100.0)
+    f_stop = f0_hz * 100.0
     directives = [
-        f";MFB Active Bandpass Filter (f0 = {f0_khz:.1f} kHz, Q = {q:.1f})",
-        ".ac dec 50 10 100k",
-        ".meas AC f_center MAX mag(V(VOUT))",
+        f";MFB Active Bandpass Filter (f0 = {f0_khz:.1f} kHz, Q = {q_eff:.2f}, Gain = {gain_val:.1f})",
+        f".ac dec 50 {f_start:g} {f_stop:g}",
         ".meas AC gain_peak MAX mag(V(VOUT)/V(VIN))",
+        ".meas AC f_center FIND frequency WHEN mag(V(VOUT)/V(VIN))=gain_peak*0.999",
     ]
     sch.add_directive_block(start_x=80, start_y=420, lines=directives, line_height=32)
     return sch
@@ -628,39 +678,51 @@ def build_sallen_key_hpf_schematic(
     **kwargs: Any,
 ) -> LTspiceSchematic:
     """
-    Synthesizes a 2nd-order Sallen-Key Active High-Pass Filter with unity gain.
-    100% pin-matched and DRC clean.
+    Synthesizes a 2nd-order Sallen-Key Active High-Pass Filter with unity gain,
+    parametric fc_khz/Q sizing, and explicit +/-15V supply sources.
     """
     sch = LTspiceSchematic(sheet_width=1100, sheet_height=700, grid_size=16)
 
-    # Support R and C parameters if provided
-    r_kohm = kwargs.get("r_kohm")
-    c_nf = kwargs.get("c_nf")
+    # Support explicit R and C parameter overrides if provided
+    r_kohm = kwargs.get("r_kohm") or kwargs.get("r1_kohm") or kwargs.get("r2_kohm")
+    c_nf = kwargs.get("c_nf") or kwargs.get("c1_nf") or kwargs.get("c2_nf")
     r_val = kwargs.get("R") or kwargs.get("r") or kwargs.get("r1") or kwargs.get("r2") or r_kohm
     c_val = kwargs.get("C") or kwargs.get("c") or kwargs.get("c1") or kwargs.get("c2") or c_nf
 
-    if r_kohm is not None:
-        r_str = f"{r_kohm}k"
-    elif r_val is not None:
-        r_str = f"{r_val}" if isinstance(r_val, str) else (f"{r_val/1000:.1f}k" if r_val >= 1000 else f"{r_val:.1f}")
-    else:
-        r_str = "15.9k"
-
     if c_nf is not None:
+        c_farad = float(c_nf) * 1e-9
         c_str = f"{c_nf}n"
     elif c_val is not None:
         if isinstance(c_val, str):
             c_str = c_val
-        elif c_val < 1e-6:
-            c_str = f"{c_val*1e9:.1f}n"
-        elif c_val < 1e-3:
-            c_str = f"{c_val*1e6:.1f}u"
+            c_farad = 10e-9
         else:
-            c_str = f"{c_val}"
+            c_farad = float(c_val)
+            if c_farad < 1e-6:
+                c_str = f"{c_farad*1e9:.1f}n"
+            elif c_farad < 1e-3:
+                c_str = f"{c_farad*1e6:.1f}u"
+            else:
+                c_str = f"{c_farad}"
     else:
+        c_farad = 10e-9
         c_str = "10n"
 
-    fc_display = fc_khz if fc_khz is not None else 1.0
+    fc_eff_khz = float(fc_khz) if fc_khz is not None else 1.0
+    fc_hz = max(10.0, fc_eff_khz * 1e3)
+    q_val = max(0.2, float(q))
+
+    if r_kohm is not None:
+        r1_str = r2_str = f"{r_kohm}k"
+    elif r_val is not None:
+        r_override = f"{r_val}" if isinstance(r_val, str) else (f"{r_val/1000:.1f}k" if r_val >= 1000 else f"{r_val:.1f}")
+        r1_str = r2_str = r_override
+    else:
+        # Exact unity-gain Sallen-Key HPF (C1 = C2 = C): R1 = 1/(4*pi*fc*C*Q), R2 = Q/(pi*fc*C)
+        r1_ohm = 1.0 / (4.0 * math.pi * fc_hz * c_farad * q_val)
+        r2_ohm = q_val / (math.pi * fc_hz * c_farad)
+        r1_str = _fmt_eng(r1_ohm)
+        r2_str = _fmt_eng(r2_ohm)
 
     # 1. Op-Amp U1 at (544, 240 R0)
     sch.add_symbol("OpAmps\\UniversalOpAmp2", 544, 240, "R0", inst_name="U1")
@@ -669,6 +731,7 @@ def build_sallen_key_hpf_schematic(
     sch.add_flag(544, 160, "+15V")
     sch.add_wire(544, 272, 544, 304)
     sch.add_flag(544, 304, "-15V")
+    _add_dual_rails(sch, x_pos=800, y_top=144, rail_v=15.0)
 
     # In- negative feedback (unity gain buffer)
     sch.add_wire(480, 224, 512, 224)
@@ -696,7 +759,7 @@ def build_sallen_key_hpf_schematic(
 
     # 5. R2 to ground at Node Vp (400, 256): res at (384, 256 R0) -> Pin A (400, 272), Pin B (400, 352)
     sch.add_wire(400, 256, 400, 272)
-    sch.add_symbol("res", 384, 256, "R0", inst_name="R2", value=r_str)
+    sch.add_symbol("res", 384, 256, "R0", inst_name="R2", value=r2_str)
     sch.add_wire(400, 352, 400, 368)
     sch.add_flag(400, 368, "0")
 
@@ -704,7 +767,7 @@ def build_sallen_key_hpf_schematic(
     # res at (416, 64 R90) -> Pin B (320, 80), Pin A (400, 80)
     sch.add_wire(272, 224, 272, 80)
     sch.add_wire(272, 80, 320, 80)
-    sch.add_symbol("res", 416, 64, "R90", inst_name="R1", value=r_str)
+    sch.add_symbol("res", 416, 64, "R90", inst_name="R1", value=r1_str)
     sch.add_wire(400, 80, 640, 80)
 
     # 7. Output return bus at X=640
@@ -714,10 +777,105 @@ def build_sallen_key_hpf_schematic(
     sch.add_flag(704, 240, "VOUT")
 
     # Directives
-    sch.add_comment(80, 416, f"2nd-Order Sallen-Key Active High-Pass Filter (fc = {fc_display:.1f} kHz, Q = {q:.3f})")
-    sch.add_directive(80, 448, ".ac dec 50 10 100k")
-    sch.add_directive(80, 480, ".meas AC fc WHEN mag(V(VOUT))=0.707")
-    sch.add_directive(80, 512, ".meas AC hf_gain MAX mag(V(VOUT))")
+    f_start = max(1.0, fc_hz / 100.0)
+    f_stop = fc_hz * 100.0
+    sch.add_comment(80, 416, f"2nd-Order Sallen-Key Active High-Pass Filter (fc = {fc_eff_khz:.1f} kHz, Q = {q_val:.3f})")
+    sch.add_directive(80, 448, f".ac dec 50 {f_start:g} {f_stop:g}")
+    sch.add_directive(80, 480, ".meas AC hf_gain MAX mag(V(VOUT))")
+    sch.add_directive(80, 512, ".meas AC fc WHEN mag(V(VOUT))=0.7071*hf_gain")
+    return sch
+
+
+def build_wien_bridge_oscillator_schematic(
+    f0_khz: float = 1.0,
+    c_nf: float = 10.0,
+) -> LTspiceSchematic:
+    """
+    Synthesizes an amplitude-stabilized Wien Bridge sine-wave oscillator
+    using antiparallel diode soft-limiting and explicit +/-15V supply rails.
+    """
+    sch = LTspiceSchematic(sheet_width=1100, sheet_height=820, grid_size=16)
+
+    f0_hz = max(10.0, float(f0_khz) * 1e3)
+    c_farad = max(1e-12, float(c_nf) * 1e-9)
+    r_ohm = 1.0 / (2.0 * math.pi * f0_hz * c_farad)
+    r_str = _fmt_eng(r_ohm)
+    c_str = f"{c_nf:g}n"
+
+    # 1. Op-Amp U1 at (544, 240 R0)
+    sch.add_symbol("OpAmps\\UniversalOpAmp2", 544, 240, "R0", inst_name="U1")
+    sch.add_wire(544, 208, 544, 160)
+    sch.add_flag(544, 160, "+15V")
+    sch.add_wire(544, 272, 544, 304)
+    sch.add_flag(544, 304, "-15V")
+    _add_dual_rails(sch, x_pos=800, y_top=144, rail_v=15.0)
+
+    # Output node VOUT
+    sch.add_wire(576, 240, 704, 240)
+    sch.add_flag(704, 240, "VOUT")
+
+    # 2. Negative feedback gain & diode soft-limiter loop (IN- at 512, 224)
+    sch.add_wire(320, 224, 512, 224)
+    # Rg = 10k from IN- down to GND
+    sch.add_wire(320, 224, 320, 256)
+    sch.add_symbol("res", 304, 240, "R0", inst_name="Rg", value="10k")
+    sch.add_wire(320, 336, 320, 352)
+    sch.add_flag(320, 352, "0")
+
+    # Rf1 (18k) along Y=112 from X=384..464, then Rf2 (4.7k) from X=512..592
+    sch.add_wire_path([(368, 224), (368, 112), (384, 112)])
+    sch.add_symbol("res", 480, 96, "R90", inst_name="Rf1", value="18k")
+    sch.add_wire(464, 112, 512, 112)
+    sch.add_flag(480, 112, "VF")
+    sch.add_symbol("res", 608, 96, "R90", inst_name="Rf2", value="4.7k")
+    sch.add_wire_path([(592, 112), (640, 112), (640, 240)])
+
+    # Antiparallel diodes across Rf2 (VF at X=480 to VOUT feedback at X=640)
+    sch.add_symbol("diode", 528, 80, "R270", inst_name="D1", value="D_CLIP")
+    sch.add_symbol("diode", 592, 0, "R90", inst_name="D2", value="D_CLIP")
+    sch.add_wire_path([(480, 112), (480, 16), (528, 16)])
+    sch.add_wire(480, 64, 528, 64)
+    sch.add_wire_path([(592, 16), (640, 16), (640, 112)])
+    sch.add_wire(592, 64, 640, 64)
+
+    # 3. Positive-feedback Wien RC network (VOUT -> R1 -> C1 -> VP -> R2 || C2 -> 0)
+    # Route return path around bottom (Y=592) so it never shorts across R1/C1 on Y=416
+    sch.add_wire_path([(640, 240), (640, 592), (144, 592), (144, 416), (160, 416)])
+    sch.add_symbol("res", 256, 400, "R90", inst_name="R1", value=r_str)
+    sch.add_wire(240, 416, 288, 416)
+    sch.add_symbol("cap", 288, 432, "R270", inst_name="C1", value=c_str)
+    sch.add_wire(352, 416, 464, 416)
+    sch.add_wire_path([(448, 416), (448, 256), (512, 256)])
+    sch.add_flag(448, 256, "VP")
+
+    # Shunt R2 and C2 to ground
+    sch.add_wire(400, 416, 400, 448)
+    sch.add_symbol("res", 384, 432, "R0", inst_name="R2", value=r_str)
+    sch.add_wire(400, 528, 400, 560)
+
+    sch.add_wire(464, 416, 464, 448)
+    sch.add_symbol("cap", 448, 448, "R0", inst_name="C2", value=c_str)
+    sch.add_wire(464, 512, 464, 560)
+
+    sch.add_wire(400, 560, 464, 560)
+    sch.add_flag(400, 560, "0")
+
+    # 4. Directives
+    t_period_ms = 1000.0 / f0_hz
+    t_stop_ms = 25.0 * t_period_ms
+    t_meas_start_ms = 15.0 * t_period_ms
+    t_step_us = (t_period_ms * 1000.0) / 100.0
+    directives = [
+        f";Wien Bridge Sine Oscillator (f0 = {f0_khz:.2f} kHz, R = {r_str}, C = {c_str})",
+        ".model D_CLIP D(Is=2.52n Rs=0.568 N=1.752)",
+        ".ic V(VOUT)=0.1",
+        f".tran 0 {t_stop_ms:.3f}m 0 {t_step_us:.3f}u",
+        f".meas TRAN Vout_pp PP V(VOUT) FROM {t_meas_start_ms:.3f}m TO {t_stop_ms:.3f}m",
+        ".meas TRAN t1 WHEN V(VOUT)=0 RISE=15",
+        ".meas TRAN t2 WHEN V(VOUT)=0 RISE=20",
+        ".meas TRAN f_osc_hz PARAM 5/(t2-t1)",
+    ]
+    sch.add_directive_block(start_x=80, start_y=624, lines=directives, line_height=28)
     return sch
 
 
@@ -750,7 +908,7 @@ def build_voltage_reference_schematic(
     # 4. Zener Diode D1 placed at (336, 304 R180):
     # Pin 2 (Cathode -) at (320, 240) connects to VREF
     # Pin 1 (Anode +) at (320, 304) connects to Ground
-    sch.add_symbol("zener", 336, 304, "R180", inst_name="D1", value="BZX84C5V1L")
+    sch.add_symbol("zener", 336, 304, "R180", inst_name="D1", value="BZX84C")
     sch.add_wire(320, 224, 320, 240)
     sch.add_wire(320, 304, 320, 352)
 
@@ -771,7 +929,7 @@ def build_voltage_reference_schematic(
     # 8. Directives & Model definition (ensures LTspice never errors on missing model)
     directives = [
         f";Precision Zener Voltage Reference (Vin = {vin_v}V, Vref = {vref_v}V)",
-        ".model BZX84C5V1L D(Is=1e-14 Bv=5.1 Ibv=1m)",
+        f".model BZX84C D(Is=1e-14 Bv={float(vref_v):.3f} Ibv=1m)",
         ".tran 10m",
         ".meas TRAN Vref_dc AVG V(VREF) FROM 5m TO 10m",
         ".meas TRAN I_zener AVG I(D1) FROM 5m TO 10m",
@@ -877,7 +1035,7 @@ def build_circuit_topology_metadata_ledger(
     dest_path = Path(output_ledger_path).resolve()
     dest_path.parent.mkdir(parents=True, exist_ok=True)
 
-    files = list(src_dir.glob("*.asc")) + list(src_dir.glob("*/*.asc"))
+    files = sorted(src_dir.rglob("*.asc"))
     corpus_entries: List[Dict[str, Any]] = []
 
     for f in sorted(files):
@@ -923,6 +1081,51 @@ def build_circuit_topology_metadata_ledger(
     return ledger_payload
 
 
+_PARAM_ALIASES: Dict[str, Dict[str, str]] = {
+    "rc_filter": {"r": "r_kohm", "c": "c_nf", "r1_kohm": "r_kohm", "c1_nf": "c_nf"},
+    "buck_boost": {"v_in": "vin_v", "vin": "vin_v", "ind_uh": "l_uh", "c_out_uf": "c_uf", "r_load": "r_load_ohm"},
+    "cmos_ota": {"i_bias_ua": "ibias_ua", "c_comp_pf": "cc_pf", "c_load_pf": "cl_pf", "vdd": "vdd_v"},
+    "small_signal_ota": {"c_comp_pf": "cc_pf", "c_load_pf": "cl_pf"},
+    "bandpass_filter": {"fc_khz": "f0_khz", "f_center_khz": "f0_khz", "q_factor": "q"},
+    "voltage_reference": {"v_in": "vin_v", "v_ref": "vref_v"},
+    "bjt_amplifier": {"vcc": "vcc_v", "rc_kohm": "r_c_kohm", "re_ohm": "r_e_ohm"},
+    "wien_bridge_oscillator": {"fc_khz": "f0_khz", "freq_khz": "f0_khz"},
+    "wien_oscillator": {"fc_khz": "f0_khz", "freq_khz": "f0_khz"},
+    "pll_synthesizer": {"fref_khz": "f_ref_khz", "n": "div_n", "bw_khz": "f_bw_khz"},
+    "pll": {"fref_khz": "f_ref_khz", "n": "div_n", "bw_khz": "f_bw_khz"},
+    "instrumentation_afe": {"ina_gain": "gain", "f_c_khz": "fc_khz", "v_cm": "vcm_v"},
+    "ina_afe": {"ina_gain": "gain", "f_c_khz": "fc_khz", "v_cm": "vcm_v"},
+    "pipelined_adc": {"fs_khz": "f_clk_khz", "fin_khz": "f_sig_khz", "f_in_khz": "f_sig_khz", "vref": "v_ref", "v_in": "v_amp"},
+    "pipeline_adc": {"fs_khz": "f_clk_khz", "fin_khz": "f_sig_khz", "f_in_khz": "f_sig_khz", "vref": "v_ref", "v_in": "v_amp"},
+}
+
+
+def _normalize_builder_params(
+    circuit_type: str,
+    builder: Callable[..., Any],
+    raw_params: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Maps common LLM parameter aliases and filters unrecognized kwargs safely."""
+    aliases = _PARAM_ALIASES.get(circuit_type, {})
+    normalized: Dict[str, Any] = {}
+    for k, v in raw_params.items():
+        if v is None:
+            continue
+        target_k = aliases.get(k, k)
+        if circuit_type == "small_signal_ota" and k == "r_load_kohm":
+            normalized["r2_ohm"] = float(v) * 1e3
+            continue
+        if target_k not in normalized:
+            normalized[target_k] = v
+
+    sig = inspect.signature(builder)
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if has_var_kw:
+        return normalized
+    accepted = set(sig.parameters.keys())
+    return {k: v for k, v in normalized.items() if k in accepted}
+
+
 def synthesize_circuit_topology(
     circuit_type: str,
     params: Optional[Dict[str, Any]] = None,
@@ -930,31 +1133,34 @@ def synthesize_circuit_topology(
 ) -> Dict[str, Any]:
     """
     Synthesizes any registered LTspice circuit topology (.asc) to disk.
-    Supports standard and hierarchical circuit designs.
+    Supports standard and hierarchical circuit designs with safe parameter normalization.
     """
     c_params = params or {}
     out_path_str = str(output_path) if output_path else f"outputs/{circuit_type}.asc"
     out_path = Path(out_path_str).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    if circuit_type == "rc_filter":
-        sch = build_rc_filter_schematic(**c_params)
-    elif circuit_type == "buck_boost":
-        sch = build_buck_boost_schematic(**c_params)
-    elif circuit_type == "cmos_ota":
-        sch = build_cmos_miller_ota_schematic(**c_params)
-    elif circuit_type == "small_signal_ota":
-        sch = build_small_signal_miller_schematic(**c_params)
-    elif circuit_type == "bandpass_filter":
-        sch = build_bandpass_filter_schematic(**c_params)
-    elif circuit_type == "sallen_key_hpf":
-        sch = build_sallen_key_hpf_schematic(**c_params)
-    elif circuit_type == "voltage_reference":
-        sch = build_voltage_reference_schematic(**c_params)
-    elif circuit_type in ("bjt_amplifier", "bjt_audio_amp"):
-        sch = build_bjt_amplifier_schematic(**c_params)
+    builders: Dict[str, Callable[..., LTspiceSchematic]] = {
+        "rc_filter": build_rc_filter_schematic,
+        "buck_boost": build_buck_boost_schematic,
+        "cmos_ota": build_cmos_miller_ota_schematic,
+        "small_signal_ota": build_small_signal_miller_schematic,
+        "bandpass_filter": build_bandpass_filter_schematic,
+        "sallen_key_hpf": build_sallen_key_hpf_schematic,
+        "voltage_reference": build_voltage_reference_schematic,
+        "bjt_amplifier": build_bjt_amplifier_schematic,
+        "bjt_audio_amp": build_bjt_amplifier_schematic,
+        "wien_bridge_oscillator": build_wien_bridge_oscillator_schematic,
+        "wien_oscillator": build_wien_bridge_oscillator_schematic,
+    }
+
+    if circuit_type in builders:
+        builder = builders[circuit_type]
+        safe_params = _normalize_builder_params(circuit_type, builder, c_params)
+        sch = builder(**safe_params)
     elif circuit_type in ("hierarchical_filter", "active_filter"):
-        top, sub = build_hierarchical_active_filter_schematic(**c_params)
+        safe_params = _normalize_builder_params(circuit_type, build_hierarchical_active_filter_schematic, c_params)
+        top, sub = build_hierarchical_active_filter_schematic(**safe_params)
         top_path = out_path.parent / "hierarchical" / "top_active_filter.asc"
         sub_path = out_path.parent / "hierarchical" / "opamp_core.asc"
         top.save(top_path)
@@ -970,6 +1176,90 @@ def synthesize_circuit_topology(
                 f"Top Schematic: {top_path}\n"
                 f"Subcircuit Block: {sub_path}\n"
                 f"Components: {len(top.symbols)} top symbols, {len(sub.symbols)} sub symbols\n"
+                f"Ready to simulate via: app_execute_recipe(app='ltspice', recipe='open_schematic', params={{'path': r'{top_path}'}})"
+            ),
+        }
+    elif circuit_type in ("pipelined_adc", "pipeline_adc"):
+        from core.pipelined_adc_builder import generate_pipelined_adc_system
+
+        safe_params = _normalize_builder_params(circuit_type, generate_pipelined_adc_system, c_params)
+        target_dir = (
+            out_path
+            if out_path.suffix == ""
+            else out_path.parent / "hierarchical" / "pipelined_adc"
+        )
+        safe_params.pop("target_dir", None)
+        generated = generate_pipelined_adc_system(target_dir=target_dir, **safe_params)
+        top_path = generated["top_pipelined_adc.asc"]
+        asc_files = [str(v) for k, v in sorted(generated.items()) if k.endswith(".asc")]
+        return {
+            "status": "ok",
+            "circuit_type": "pipelined_adc",
+            "is_hierarchical": True,
+            "top_path": str(top_path),
+            "files": {k: str(v) for k, v in generated.items()},
+            "schematics_count": len(asc_files),
+            "summary": (
+                f"[CIRCUIT SYNTHESIZED: pipelined_adc (3-Level Hierarchical 5-Bit Pipelined ADC)]\n"
+                f"Top Schematic: {top_path}\n"
+                f"Modules: 6 sub-blocks (th_cell, clk_gen, sha_front, 3x mdac_stage, flash_backend, digital_align_dac)\n"
+                f"Artifacts: {len(generated)} files ({len(asc_files)} .asc schematics + 6 .asy symbols + 1 .plt plot)\n"
+                f"Ready to simulate via: app_execute_recipe(app='ltspice', recipe='open_schematic', params={{'path': r'{top_path}'}})"
+            ),
+        }
+    elif circuit_type in ("pll_synthesizer", "pll"):
+        from core.hierarchical_circuits import generate_pll_synthesizer_system
+
+        safe_params = _normalize_builder_params(circuit_type, generate_pll_synthesizer_system, c_params)
+        target_dir = (
+            out_path
+            if out_path.suffix == ""
+            else out_path.parent / "hierarchical" / "pll_synthesizer"
+        )
+        safe_params.pop("target_dir", None)
+        generated = generate_pll_synthesizer_system(target_dir=target_dir, **safe_params)
+        top_path = generated["top_pll_synthesizer.asc"]
+        asc_files = [str(v) for k, v in sorted(generated.items()) if k.endswith(".asc")]
+        return {
+            "status": "ok",
+            "circuit_type": "pll_synthesizer",
+            "is_hierarchical": True,
+            "top_path": str(top_path),
+            "files": {k: str(v) for k, v in generated.items()},
+            "schematics_count": len(asc_files),
+            "summary": (
+                f"[CIRCUIT SYNTHESIZED: pll_synthesizer (3-Level Hierarchical Type-II PLL)]\n"
+                f"Top Schematic: {top_path}\n"
+                f"Modules: loop_filter, vco_core -> phase_det_filter, vco_divider -> top_pll_synthesizer\n"
+                f"Artifacts: {len(generated)} files ({len(asc_files)} .asc + 4 .asy + 1 .plt)\n"
+                f"Ready to simulate via: app_execute_recipe(app='ltspice', recipe='open_schematic', params={{'path': r'{top_path}'}})"
+            ),
+        }
+    elif circuit_type in ("instrumentation_afe", "ina_afe"):
+        from core.hierarchical_circuits import generate_instrumentation_afe_system
+
+        safe_params = _normalize_builder_params(circuit_type, generate_instrumentation_afe_system, c_params)
+        target_dir = (
+            out_path
+            if out_path.suffix == ""
+            else out_path.parent / "hierarchical" / "instrumentation_afe"
+        )
+        safe_params.pop("target_dir", None)
+        generated = generate_instrumentation_afe_system(target_dir=target_dir, **safe_params)
+        top_path = generated["top_instrumentation_afe.asc"]
+        asc_files = [str(v) for k, v in sorted(generated.items()) if k.endswith(".asc")]
+        return {
+            "status": "ok",
+            "circuit_type": "instrumentation_afe",
+            "is_hierarchical": True,
+            "top_path": str(top_path),
+            "files": {k: str(v) for k, v in generated.items()},
+            "schematics_count": len(asc_files),
+            "summary": (
+                f"[CIRCUIT SYNTHESIZED: instrumentation_afe (3-Level Hierarchical 3-OpAmp INA + Butterworth AAF)]\n"
+                f"Top Schematic: {top_path}\n"
+                f"Modules: opamp_stage -> ina_3opamp, aaf_butterworth -> top_instrumentation_afe\n"
+                f"Artifacts: {len(generated)} files ({len(asc_files)} .asc + 3 .asy)\n"
                 f"Ready to simulate via: app_execute_recipe(app='ltspice', recipe='open_schematic', params={{'path': r'{top_path}'}})"
             ),
         }

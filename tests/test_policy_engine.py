@@ -156,17 +156,26 @@ def test_policy_engine_load_and_execute(tmp_path):
         },
     }
 
+    from core.struggle_tracker import StruggleTracker
+
     test_file = policies_dir / "test_policy.json"
     test_file.write_text(json.dumps(policy_payload), encoding="utf-8")
 
-    engine = PolicyEngine(policies_dir=policies_dir)
+    isolated_tracker = StruggleTracker(ledger_path=tmp_path / "friction_test.json")
+    engine = PolicyEngine(
+        policies_dir=policies_dir,
+        tracker=isolated_tracker,
+        controller=MockController(),
+        parser=MockParser(),
+    )
     res = engine.execute("test_policy", params={"val": 5})
     assert res["status"] == "ok"
     assert res["policy_id"] == "test_policy"
 
-    # Test failure case
+    # Test failure case (records to isolated tracker, never production friction_ledger.json)
     res_fail = engine.execute("test_policy", params={"val": 99})
     assert res_fail["status"] == "error"
+    assert len(isolated_tracker.get_events("test")) == 1
 
 
 def test_jev_decision_node_offline_and_mocked():

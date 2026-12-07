@@ -9,11 +9,9 @@ Validates LTspice (.asc) schematics against physical design rules:
 
 from __future__ import annotations
 
-import math
-import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 
 @dataclass
@@ -31,6 +29,47 @@ class BoundingBox:
             self.y2 - margin <= other.y1 or
             self.y1 + margin >= other.y2
         )
+
+
+def _rotate_point(px: int, py: int, rotation: str) -> Tuple[int, int]:
+    """Transforms relative (px, py) coordinates using LTspice rotation/mirroring."""
+    r = (rotation or "R0").upper()
+    if r == "R0":
+        return px, py
+    elif r == "R90":
+        return -py, px
+    elif r == "R180":
+        return -px, -py
+    elif r == "R270":
+        return py, -px
+    elif r == "M0":
+        return -px, py
+    elif r == "M90":
+        return -py, -px
+    elif r == "M180":
+        return px, -py
+    elif r == "M270":
+        return py, px
+    return px, py
+
+
+def _transform_local_symbol(
+    x: int,
+    y: int,
+    rot: str,
+    local_pins: List[Tuple[str, int, int]],
+    local_bbox: Tuple[int, int, int, int],
+) -> Tuple[List[Tuple[str, int, int]], BoundingBox]:
+    """Transforms local symbol pins and bounding box corners into schematic coordinates."""
+    pins = []
+    for pname, px, py in local_pins:
+        dx, dy = _rotate_point(px, py, rot)
+        pins.append((pname, x + dx, y + dy))
+    lx1, ly1, lx2, ly2 = local_bbox
+    c1x, c1y = _rotate_point(lx1, ly1, rot)
+    c2x, c2y = _rotate_point(lx2, ly2, rot)
+    bbox = BoundingBox(x + min(c1x, c2x), y + min(c1y, c2y), x + max(c1x, c2x), y + max(c1y, c2y))
+    return pins, bbox
 
 
 def parse_asy_pins(
@@ -57,7 +96,7 @@ def parse_asy_pins(
                     pname = parts[2]
                     raw_pins.append((pname, cur_pin_coord[0], cur_pin_coord[1]))
                     cur_pin_coord = None
-            elif parts[0].upper() == "RECTANGLE" and len(parts) >= 5:
+            elif parts[0].upper() == "RECTANGLE" and len(parts) >= 6:
                 try:
                     rx1, ry1, rx2, ry2 = int(parts[2]), int(parts[3]), int(parts[4]), int(parts[5])
                     min_x = min(rx1, rx2)
@@ -67,37 +106,7 @@ def parse_asy_pins(
                 except ValueError:
                     pass
 
-    # Transform relative coords to screen coords based on rotation
-    def rotate_point(px: int, py: int, rotation: str) -> Tuple[int, int]:
-        r = rotation.upper()
-        if r == "R0":
-            return px, py
-        elif r == "R90":
-            return -py, px
-        elif r == "R180":
-            return -px, -py
-        elif r == "R270":
-            return py, -px
-        elif r == "M0":
-            return -px, py
-        elif r == "M90":
-            return -py, -px
-        elif r == "M180":
-            return px, -py
-        elif r == "M270":
-            return py, px
-        return px, py
-
-    transformed_pins = []
-    for pname, px, py in raw_pins:
-        dx, dy = rotate_point(px, py, rot)
-        transformed_pins.append((pname, x + dx, y + dy))
-
-    # Bounding box
-    c1x, c1y = rotate_point(min_x, min_y, rot)
-    c2x, c2y = rotate_point(max_x, max_y, rot)
-    bbox = BoundingBox(x + min(c1x, c2x), y + min(c1y, c2y), x + max(c1x, c2x), y + max(c1y, c2y))
-    return transformed_pins, bbox
+    return _transform_local_symbol(x, y, rot, raw_pins, (min_x, min_y, max_x, max_y))
 
 
 def get_symbol_pins_and_bbox(
@@ -121,68 +130,19 @@ def get_symbol_pins_and_bbox(
             return parse_asy_pins(asy_candidate, x, y, rot)
 
     if norm_name in ("voltage", "vsource", "bv"):
-        if rot == "R0":
-            pins = [("+", x, y + 16), ("-", x, y + 96)]
-            bbox = BoundingBox(x - 32, y + 16, x + 32, y + 96)
-        elif rot == "R90":
-            pins = [("+", x - 16, y), ("-", x - 96, y)]
-            bbox = BoundingBox(x - 96, y - 32, x - 16, y + 32)
-        else:
-            pins = [("+", x, y + 16), ("-", x, y + 96)]
-            bbox = BoundingBox(x - 32, y, x + 32, y + 96)
+        return _transform_local_symbol(x, y, rot, [("+", 0, 16), ("-", 0, 96)], (-32, 16, 32, 96))
 
     elif norm_name == "res":
-        if rot == "R0":
-            pins = [("A", x + 16, y + 16), ("B", x + 16, y + 96)]
-            bbox = BoundingBox(x, y + 16, x + 32, y + 96)
-        elif rot == "R90":
-            pins = [("B", x - 96, y + 16), ("A", x - 16, y + 16)]
-            bbox = BoundingBox(x - 96, y, x - 16, y + 32)
-        elif rot == "R270":
-            pins = [("A", x + 96, y - 16), ("B", x + 16, y - 16)]
-            bbox = BoundingBox(x + 16, y - 32, x + 96, y)
-        else:
-            pins = [("A", x + 16, y + 16), ("B", x + 16, y + 96)]
-            bbox = BoundingBox(x, y, x + 32, y + 96)
+        return _transform_local_symbol(x, y, rot, [("A", 16, 16), ("B", 16, 96)], (0, 16, 32, 96))
 
     elif norm_name in ("cap", "polcap"):
-        if rot == "R0":
-            pins = [("A", x + 16, y), ("B", x + 16, y + 64)]
-            bbox = BoundingBox(x, y, x + 32, y + 64)
-        elif rot == "R90":
-            pins = [("A", x, y + 16), ("B", x - 64, y + 16)]
-            bbox = BoundingBox(x - 64, y, x, y + 32)
-        elif rot == "R270":
-            pins = [("A", x, y - 16), ("B", x + 64, y - 16)]
-            bbox = BoundingBox(x, y - 32, x + 64, y)
-        else:
-            pins = [("A", x + 16, y), ("B", x + 16, y + 64)]
-            bbox = BoundingBox(x, y, x + 32, y + 64)
+        return _transform_local_symbol(x, y, rot, [("A", 16, 0), ("B", 16, 64)], (0, 0, 32, 64))
 
     elif norm_name in ("ind", "inductor"):
-        if rot == "R0":
-            pins = [("A", x + 16, y + 16), ("B", x + 16, y + 96)]
-            bbox = BoundingBox(x, y + 16, x + 32, y + 96)
-        elif rot == "R90":
-            pins = [("A", x - 16, y + 16), ("B", x - 96, y + 16)]
-            bbox = BoundingBox(x - 96, y, x - 16, y + 32)
-        else:
-            pins = [("A", x + 16, y + 16), ("B", x + 16, y + 96)]
-            bbox = BoundingBox(x, y, x + 32, y + 96)
+        return _transform_local_symbol(x, y, rot, [("A", 16, 16), ("B", 16, 96)], (0, 16, 32, 96))
 
     elif norm_name in ("diode", "schottky", "zener"):
-        if rot == "R0":
-            pins = [("A", x + 16, y), ("K", x + 16, y + 64)]
-            bbox = BoundingBox(x, y, x + 32, y + 64)
-        elif rot == "R180":
-            pins = [("A", x - 16, y), ("K", x - 16, y - 64)]
-            bbox = BoundingBox(x - 32, y - 64, x, y)
-        elif rot == "R90":
-            pins = [("A", x, y + 16), ("K", x - 64, y + 16)]
-            bbox = BoundingBox(x - 64, y, x, y + 32)
-        else:
-            pins = [("A", x + 16, y), ("K", x + 16, y + 64)]
-            bbox = BoundingBox(x, y, x + 32, y + 64)
+        return _transform_local_symbol(x, y, rot, [("A", 16, 0), ("K", 16, 64)], (0, 0, 32, 64))
 
     elif norm_name in ("nmos", "pmos"):
         if rot == "R0":
@@ -204,8 +164,7 @@ def get_symbol_pins_and_bbox(
         bbox = BoundingBox(x, y, x + 64, y + 96)
 
     elif norm_name in ("current", "isource", "bi", "bi2"):
-        pins = [("+", x, y + 16), ("-", x, y + 96)]
-        bbox = BoundingBox(x - 32, y + 16, x + 32, y + 96)
+        return _transform_local_symbol(x, y, rot, [("+", 0, 16), ("-", 0, 96)], (-32, 16, 32, 96))
 
     elif norm_name in ("g", "e"):
         # Voltage-controlled sources
@@ -216,19 +175,24 @@ def get_symbol_pins_and_bbox(
         bbox = BoundingBox(x - 48, y, x + 48, y + 96)
 
     elif norm_name in ("sw", "switch"):
-        pins = [("P1", x, y + 16), ("P2", x, y + 96), ("C1", x + 64, y + 16), ("C2", x + 64, y + 96)]
-        bbox = BoundingBox(x, y + 16, x + 64, y + 96)
+        # Native LTspice sw.asy: A=(0,16), B=(0,96), NC+=(-48,80), NC-=(-48,32)
+        return _transform_local_symbol(
+            x,
+            y,
+            rot,
+            [("A", 0, 16), ("B", 0, 96), ("NC+", -48, 80), ("NC-", -48, 32)],
+            (-48, 16, 32, 96),
+        )
 
     elif "opamp" in norm_name:
         # Standard LTspice Op-Amp (UniversalOpAmp2, opamp2)
-        pins = [
-            ("IN+", x - 32, y + 16),
-            ("IN-", x - 32, y - 16),
-            ("V+", x, y - 32),
-            ("V-", x, y + 32),
-            ("OUT", x + 32, y),
-        ]
-        bbox = BoundingBox(x - 32, y - 32, x + 32, y + 32)
+        return _transform_local_symbol(
+            x,
+            y,
+            rot,
+            [("IN+", -32, 16), ("IN-", -32, -16), ("V+", 0, -32), ("V-", 0, 32), ("OUT", 32, 0)],
+            (-32, -32, 32, 32),
+        )
 
     else:
         # Generic block / IC symbol
@@ -357,7 +321,21 @@ class CircuitLinter:
                         "bbox2": (s2["bbox"].x1, s2["bbox"].y1, s2["bbox"].x2, s2["bbox"].y2),
                     })
 
-        # 3. Scoring
+        # 3. Electrical Warnings (undriven supply rails, wire shorting 2-pin passives)
+        warnings = self._detect_undriven_supply_warnings(symbols, wires, flags, directives)
+        for sym in symbols:
+            base = sym["name"].lower().replace(".asy", "").split("\\")[-1]
+            if base in ("res", "cap", "polcap", "ind", "inductor", "diode", "schottky", "zener") and len(sym["pins"]) == 2:
+                (_, x1, y1), (_, x2, y2) = sym["pins"]
+                for wx1, wy1, wx2, wy2 in wires:
+                    if is_point_on_wire(x1, y1, wx1, wy1, wx2, wy2) and is_point_on_wire(x2, y2, wx1, wy1, wx2, wy2):
+                        inst = sym["inst_name"] or sym["name"]
+                        warnings.append(
+                            f"Shorted 2-pin component '{inst}': wire ({wx1},{wy1})-({wx2},{wy2}) bridges both terminals."
+                        )
+                        break
+
+        # 4. Scoring
         total_pins = sum(len(s["pins"]) for s in symbols)
         pin_penalty = len(unconnected_pins) * 20
         collision_penalty = len(collisions) * 25
@@ -375,7 +353,190 @@ class CircuitLinter:
             "total_pins": total_pins,
             "unconnected_pins": unconnected_pins,
             "collisions": collisions,
+            "warnings": warnings,
             "directives_count": len(directives),
+        }
+
+    @staticmethod
+    def _detect_undriven_supply_warnings(
+        symbols: List[Dict[str, Any]],
+        wires: List[Tuple[int, int, int, int]],
+        flags: List[Tuple[int, int, str]],
+        directives: List[str],
+    ) -> List[str]:
+        """Detects common supply rail flags on simulatable sheets that lack any connected voltage source."""
+        import re
+        from collections import deque
+
+        has_sim_directive = any(
+            re.search(r"!(?:\s*)\.(ac|tran|dc|op)\b", d, re.IGNORECASE)
+            for d in directives
+        )
+        if not has_sim_directive:
+            return []
+
+        supply_names = {"+15V", "-15V", "+12V", "-12V", "+5V", "-5V", "VDD", "VCC"}
+        present_rails: Dict[str, str] = {}
+        for _, _, fname in flags:
+            up = fname.upper()
+            if up in supply_names and up not in present_rails:
+                present_rails[up] = fname
+        if not present_rails:
+            return []
+
+        # Collect voltage/behavioral source pins as initial driven seeds
+        seed_points: List[Tuple[int, int]] = []
+        for sym in symbols:
+            base = sym["name"].lower().replace(".asy", "").split("\\")[-1]
+            if base in ("voltage", "vsource", "bv"):
+                for _, px, py in sym["pins"]:
+                    seed_points.append((px, py))
+
+        if not seed_points:
+            return [
+                f"Potentially undriven supply rail '{fname}' (no voltage source connected)."
+                for fname in present_rails.values()
+            ]
+
+        # BFS over connected wire segments and shared flag names
+        visited_wires: set[int] = set()
+        driven_flags: set[str] = set()
+        queue: deque[Tuple[int, int]] = deque(seed_points)
+        visited_pts: set[Tuple[int, int]] = set(seed_points)
+
+        def _enqueue_pt(pt: Tuple[int, int]) -> None:
+            if pt not in visited_pts:
+                visited_pts.add(pt)
+                queue.append(pt)
+
+        while queue:
+            px, py = queue.popleft()
+            for fx, fy, fname in flags:
+                if fx == px and fy == py:
+                    up = fname.upper()
+                    if up not in driven_flags:
+                        driven_flags.add(up)
+                        for f2x, f2y, f2name in flags:
+                            if f2name.upper() == up:
+                                _enqueue_pt((f2x, f2y))
+
+            for idx, (wx1, wy1, wx2, wy2) in enumerate(wires):
+                if idx in visited_wires:
+                    continue
+                if is_point_on_wire(px, py, wx1, wy1, wx2, wy2):
+                    visited_wires.add(idx)
+                    _enqueue_pt((wx1, wy1))
+                    _enqueue_pt((wx2, wy2))
+                    for fx, fy, fname in flags:
+                        if is_point_on_wire(fx, fy, wx1, wy1, wx2, wy2):
+                            up = fname.upper()
+                            if up not in driven_flags:
+                                driven_flags.add(up)
+                                for f2x, f2y, f2name in flags:
+                                    if f2name.upper() == up:
+                                        _enqueue_pt((f2x, f2y))
+
+        warnings: List[str] = []
+        for up, fname in present_rails.items():
+            if up not in driven_flags:
+                warnings.append(
+                    f"Potentially undriven supply rail '{fname}' (no voltage source connected)."
+                )
+        return warnings
+
+    def lint_hierarchy(self, top_asc_path: Union[Path, str]) -> Dict[str, Any]:
+        """
+        Recursively lints a hierarchical LTspice schematic tree:
+        - Runs lint_file on the top sheet and every local sub-block .asc
+        - Computes max hierarchy depth (top=1)
+        - Checks port parity between each <block>.asy PINNAME and <block>.asc FLAGs
+        """
+        top_path = Path(top_asc_path).resolve()
+        if not top_path.exists():
+            return {"status": "error", "error": f"File not found: {top_path}"}
+
+        visited: set[Path] = set()
+        sheets: List[Dict[str, Any]] = []
+        port_mismatches: List[Dict[str, Any]] = []
+        all_warnings: List[str] = []
+        max_depth = 1
+
+        def _extract_asy_pin_names(asy_path: Path) -> List[str]:
+            pin_names: List[str] = []
+            for line in asy_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 3 and parts[0].upper() == "PINATTR" and parts[1].upper() == "PINNAME":
+                    pin_names.append(parts[2])
+            return pin_names
+
+        def _extract_asc_flags(asc_path: Path) -> set[str]:
+            found: set[str] = set()
+            for line in asc_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 4 and parts[0].upper() == "FLAG":
+                    found.add(parts[3])
+            return found
+
+        def _walk(asc_file: Path, depth: int) -> None:
+            nonlocal max_depth
+            resolved = asc_file.resolve()
+            if resolved in visited or not resolved.exists():
+                return
+            visited.add(resolved)
+            max_depth = max(max_depth, depth)
+
+            report = self.lint_file(resolved)
+            report["depth"] = depth
+            sheets.append(report)
+            for w in report.get("warnings", []):
+                all_warnings.append(f"{resolved.name}: {w}")
+
+            # Discover child hierarchical blocks in the same directory
+            seen_blocks: set[str] = set()
+            for line in resolved.read_text(encoding="utf-8", errors="replace").splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 2 and parts[0].upper() == "SYMBOL":
+                    sym_name = parts[1].replace(".asy", "").split("\\")[-1]
+                    if sym_name in seen_blocks:
+                        continue
+                    asy_file = resolved.parent / f"{sym_name}.asy"
+                    sub_asc = resolved.parent / f"{sym_name}.asc"
+                    if asy_file.exists():
+                        seen_blocks.add(sym_name)
+                        if not sub_asc.exists():
+                            port_mismatches.append({
+                                "block": sym_name,
+                                "missing_ports": ["<missing .asc file>"],
+                            })
+                            continue
+                        asy_pins = _extract_asy_pin_names(asy_file)
+                        asc_flags = _extract_asc_flags(sub_asc)
+                        missing = [pn for pn in asy_pins if pn not in asc_flags]
+                        if missing:
+                            port_mismatches.append({
+                                "block": sym_name,
+                                "missing_ports": missing,
+                            })
+                        _walk(sub_asc, depth + 1)
+
+        _walk(top_path, 1)
+
+        min_score = min((s.get("quality_score", 0) for s in sheets), default=0)
+        is_clean = (
+            all(s.get("is_clean", False) for s in sheets)
+            and len(port_mismatches) == 0
+        )
+
+        return {
+            "status": "ok",
+            "top_file": str(top_path),
+            "sheets_count": len(sheets),
+            "max_depth": max_depth,
+            "is_clean": is_clean,
+            "min_quality_score": min_score,
+            "sheets": sheets,
+            "port_mismatches": port_mismatches,
+            "warnings": all_warnings,
         }
 
 
@@ -406,6 +567,11 @@ def format_lint_report(res: Dict[str, Any]) -> str:
         lines.append("\nComponent Collisions (Overlaps):")
         for c in colls:
             lines.append(f"  - {c['component1']} overlaps {c['component2']}")
+    warnings = res.get("warnings", [])
+    if warnings:
+        lines.append("\nWarnings:")
+        for w in warnings:
+            lines.append(f"  - {w}")
 
     return "\n".join(lines)
 

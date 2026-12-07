@@ -192,6 +192,10 @@ class EmergentLayoutSolver:
             for comp in stages["shunt"]:
                 comp_coords[comp.name] = (cur_x - 32, self.baseline_y)
 
+            for comp in stages["output"]:
+                comp_coords[comp.name] = (cur_x + 48, self.baseline_y)
+                cur_x += 96
+
             return_bus_x = cur_x + 64
 
         # Add symbols to schematic and cache exact pin locations
@@ -284,13 +288,14 @@ class EmergentLayoutSolver:
                         sch.add_flag(px, py, net_name)
                     continue
 
-                if len(coords) == 2:
-                    p1, p2 = coords[0], coords[1]
-                    if p1[1] == p2[1] or p1[0] == p2[0]:
-                        sch.add_wire(p1[0], p1[1], p2[0], p2[1])
-                    else:
-                        sch.add_wire(p1[0], p1[1], p2[0], p1[1])
-                        sch.add_wire(p2[0], p1[1], p2[0], p2[1])
+                if len(coords) >= 2:
+                    for i in range(len(coords) - 1):
+                        p1, p2 = coords[i], coords[i + 1]
+                        if p1[1] == p2[1] or p1[0] == p2[0]:
+                            sch.add_wire(p1[0], p1[1], p2[0], p2[1])
+                        else:
+                            sch.add_wire(p1[0], p1[1], p2[0], p1[1])
+                            sch.add_wire(p2[0], p1[1], p2[0], p2[1])
 
                 if net_name.upper() in ("VIN", "VOUT", "INP"):
                     target_pt = coords[-1] if net_name.upper() == "VOUT" else coords[0]

@@ -117,7 +117,8 @@
             "predicate": {
               "type": "has_control",
               "control_type": "TabItem",
-              "index": "{index}"
+              "index": "{index}",
+              "one_based": true
             }
           },
           {
@@ -132,6 +133,7 @@
               "type": "uia_select",
               "control_type": "TabItem",
               "index": "{index}",
+              "one_based": true,
               "wait_ms": 250
             }
           }

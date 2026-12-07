@@ -3,9 +3,11 @@ DPI awareness and coordinate transformation module for Windows Desktop Automatio
 Ensures perfect alignment between mss screenshots, UIA bounding boxes, and PyAutoGUI clicks.
 """
 
+from __future__ import annotations
+
 import ctypes
 import logging
-from typing import Tuple, Optional
+from typing import Dict, Optional, Tuple
 
 logger = logging.getLogger("desktop_harness.dpi")
 
@@ -17,7 +19,9 @@ def ensure_interactive_desktop() -> bool:
     """
     Ensures the current thread is attached to the interactive user input desktop (Default).
     Crucial when running in background shells, services, or sandboxed agent environments.
+    Always closes the opened HDESK handle to prevent Win32 kernel handle leaks.
     """
+    hdesk = None
     try:
         user32 = ctypes.windll.user32
         hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
@@ -27,6 +31,12 @@ def ensure_interactive_desktop() -> bool:
             return bool(user32.SetThreadDesktop(hdesk))
     except Exception:
         pass
+    finally:
+        if hdesk:
+            try:
+                ctypes.windll.user32.CloseDesktop(hdesk)
+            except Exception:
+                pass
     return False
 
 
@@ -74,11 +84,11 @@ def init_dpi_awareness() -> bool:
     return False
 
 
-def get_screen_metrics() -> dict:
+def get_screen_metrics() -> Dict[str, int]:
     """
     Retrieves the virtual desktop metrics covering all monitors.
     Returns:
-        dict with left, top, width, height, is_multi_monitor.
+        dict with left, top, width, height, monitors.
     """
     init_dpi_awareness()
     user32 = ctypes.windll.user32
@@ -116,6 +126,30 @@ def is_coordinate_within_screen(x: int, y: int) -> bool:
     in_x = metrics["left"] <= x <= (metrics["left"] + metrics["width"])
     in_y = metrics["top"] <= y <= (metrics["top"] + metrics["height"])
     return in_x and in_y
+
+
+def clamp_rect_to_screen(left: int, top: int, width: int, height: int) -> Optional[Dict[str, int]]:
+    """
+    Clamps a (left, top, width, height) capture rectangle to virtual desktop bounds.
+    Prevents capture errors on maximized windows (which have -8px invisible borders)
+    or partially off-screen windows. Returns None if the resulting area is empty.
+    """
+    metrics = get_screen_metrics()
+    scr_left = metrics["left"]
+    scr_top = metrics["top"]
+    scr_right = scr_left + metrics["width"]
+    scr_bottom = scr_top + metrics["height"]
+
+    c_left = max(scr_left, left)
+    c_top = max(scr_top, top)
+    c_right = min(scr_right, left + width)
+    c_bottom = min(scr_bottom, top + height)
+
+    c_w = c_right - c_left
+    c_h = c_bottom - c_top
+    if c_w <= 0 or c_h <= 0:
+        return None
+    return {"left": c_left, "top": c_top, "width": c_w, "height": c_h}
 
 
 def transform_to_screen_coords(

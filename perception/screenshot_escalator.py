@@ -1,17 +1,25 @@
 """
 Tier 2 Visual Escalation Engine for Windows Desktop Automation.
-Captures screen/window via mss, applies intelligent downscaling (max 1280px) and compression (quality 80)
-to constrain Gemini vision tokens (~600-800 tokens), and outputs coordinate transformation metadata.
+Captures active window or full screen via mss, clamps maximized window rects cleanly,
+applies Lanczos downscaling (max 1280px) to constrain multimodal vision tokens (~600-800 tokens),
+and outputs coordinate transformation metadata.
 """
 
-import os
-import time
-import base64
-import logging
-from typing import Any, Dict, List, Optional, Tuple, Union
-from pathlib import Path
+from __future__ import annotations
 
-from core.dpi import init_dpi_awareness, get_screen_metrics, ensure_interactive_desktop
+import base64
+import ctypes
+import logging
+from pathlib import Path
+import time
+from typing import Any, Dict, List, Optional, Union
+
+from core.dpi import (
+    clamp_rect_to_screen,
+    ensure_interactive_desktop,
+    get_screen_metrics,
+    init_dpi_awareness,
+)
 
 logger = logging.getLogger("desktop_harness.escalator")
 
@@ -49,6 +57,7 @@ class ScreenshotEscalator:
     def capture(self, target: str = "active_window", hwnd: Optional[int] = None) -> Dict[str, Any]:
         """
         Captures screenshot of either 'active_window' or 'full_screen'.
+        Automatically resolves the foreground HWND when target='active_window' and hwnd is None.
         Returns:
             Dict containing:
                 - status: 'ok' or 'error'
@@ -73,23 +82,28 @@ class ScreenshotEscalator:
         capture_bbox = None
         target_name = "Desktop"
 
-        if target == "active_window" and hwnd:
-            try:
-                import win32gui
-                rect = win32gui.GetWindowRect(hwnd)
-                # left, top, right, bottom
-                w = rect[2] - rect[0]
-                h = rect[3] - rect[1]
-                if w > 50 and h > 50:
-                    capture_bbox = {
-                        "left": rect[0],
-                        "top": rect[1],
-                        "width": w,
-                        "height": h,
-                    }
-                    target_name = win32gui.GetWindowText(hwnd) or "ActiveWindow"
-            except Exception as e:
-                logger.warning("Could not get window rect for hwnd %s: %s", hwnd, e)
+        if target == "active_window":
+            effective_hwnd = hwnd
+            if not effective_hwnd:
+                try:
+                    effective_hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0) or None
+                except Exception:
+                    effective_hwnd = None
+
+            if effective_hwnd:
+                try:
+                    import win32gui
+                    if win32gui.IsWindow(effective_hwnd) and not win32gui.IsIconic(effective_hwnd):
+                        rect = win32gui.GetWindowRect(effective_hwnd)
+                        w = rect[2] - rect[0]
+                        h = rect[3] - rect[1]
+                        if w > 50 and h > 50:
+                            clamped = clamp_rect_to_screen(rect[0], rect[1], w, h)
+                            if clamped and clamped["width"] > 50 and clamped["height"] > 50:
+                                capture_bbox = clamped
+                                target_name = win32gui.GetWindowText(effective_hwnd) or "ActiveWindow"
+                except Exception as e:
+                    logger.warning("Could not get window rect for hwnd %s: %s", effective_hwnd, e)
 
         # Fallback to full virtual desktop
         if not capture_bbox:
@@ -104,7 +118,8 @@ class ScreenshotEscalator:
         filename = f"escalation_{timestamp}.png"
         filepath = OUTPUT_DIR / filename
 
-        with mss.MSS() as sct:
+        sct_cls = getattr(mss, "MSS", mss.mss)
+        with sct_cls() as sct:
             sct_img = sct.grab(capture_bbox)
             img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
 
@@ -124,7 +139,7 @@ class ScreenshotEscalator:
         else:
             new_w, new_h = orig_w, orig_h
 
-        # Save with quality optimization
+        # Save PNG with compression optimization
         img.save(filepath, format="PNG", optimize=True)
 
         # Automatically prune older screenshots to prevent disk accumulation
@@ -176,4 +191,3 @@ class ScreenshotEscalator:
                 "mimeType": "image/png",
             })
         return content
-

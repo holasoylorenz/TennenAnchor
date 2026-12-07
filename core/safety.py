@@ -1,41 +1,101 @@
 """
-Safety and system protection module for Desktop Control Harness.
-Prevents suicide clicks on the AGY CLI window, catches fail-safe triggers, and detects UIPI elevation.
+Safety and system protection module for TennenAnchor Desktop Control Harness.
+Prevents suicide clicks/closes on the host terminal/agent process tree,
+catches fail-safe triggers, and detects UIPI elevation.
 """
 
-import os
-import sys
+from __future__ import annotations
+
+import ctypes
 import logging
-from typing import Any, Dict, List, Optional, Set, Tuple
+import os
+import re
+from typing import Any, Dict, Optional, Set, Tuple
+
 import psutil
 
 logger = logging.getLogger("desktop_harness.safety")
 
-# Cache protected PIDs (this process, parent process / AGY CLI)
+# Cache protected PIDs (this process and its non-OS-shell ancestor chain)
 _PROTECTED_PIDS: Set[int] = set()
+
+# OS root / shell processes where ancestor traversal must stop so we never lock out Explorer
+_SYSTEM_ROOT_PROCS = {
+    "explorer.exe",
+    "services.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "svchost.exe",
+    "csrss.exe",
+    "smss.exe",
+    "system",
+    "system idle process",
+    "lsass.exe",
+}
+
+_ALT_ALIASES = {"alt", "lalt", "ralt", "altleft", "altright", "menu"}
+_CTRL_ALIASES = {"ctrl", "control", "lctrl", "rctrl", "ctrlleft", "ctrlright"}
+_DEL_ALIASES = {"del", "delete"}
+
+
+def _normalize_key_tokens(keys: Any) -> Set[str]:
+    """Normalizes hotkey inputs (list/tuple or delimited string like 'alt+f4') into lowercase tokens."""
+    if not keys:
+        return set()
+    tokens: Set[str] = set()
+    if isinstance(keys, str):
+        for part in re.split(r"[+,\s]+", keys.strip()):
+            tok = part.strip().lower()
+            if tok:
+                tokens.add(tok)
+        return tokens
+    try:
+        iterator = iter(keys)
+    except TypeError:
+        tok = str(keys).strip().lower()
+        return {tok} if tok else set()
+    for item in iterator:
+        if isinstance(item, str) and "+" in item:
+            for part in item.split("+"):
+                tok = part.strip().lower()
+                if tok:
+                    tokens.add(tok)
+        else:
+            tok = str(item).strip().lower()
+            if tok:
+                tokens.add(tok)
+    return tokens
 
 
 def get_protected_pids() -> Set[int]:
-    """Returns set of PIDs that must NEVER be closed or forcefully manipulated."""
+    """
+    Returns set of PIDs that must NEVER be closed or forcefully manipulated.
+    Walks the full ancestor chain (e.g. Terminal -> CLI -> subshell -> python)
+    stopping before OS shell roots like explorer.exe or services.exe.
+    """
     global _PROTECTED_PIDS
     if not _PROTECTED_PIDS:
         try:
             current_pid = os.getpid()
             _PROTECTED_PIDS.add(current_pid)
-            parent = psutil.Process(current_pid).parent()
-            if parent:
-                _PROTECTED_PIDS.add(parent.pid)
-                # If parent is a subshell (cmd/powershell), check grandparent (e.g. terminal / agy)
-                grandparent = parent.parent()
-                if grandparent:
-                    _PROTECTED_PIDS.add(grandparent.pid)
+            proc = psutil.Process(current_pid)
+            for ancestor in proc.parents():
+                try:
+                    pname = ancestor.name().lower()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    break
+                if pname in _SYSTEM_ROOT_PROCS:
+                    break
+                _PROTECTED_PIDS.add(ancestor.pid)
         except Exception as e:
             logger.warning("Could not trace parent process tree: %s", e)
     return _PROTECTED_PIDS
 
 
 def is_window_protected(hwnd: int) -> bool:
-    """Checks if a given window handle belongs to AGY CLI or this harness."""
+    """Checks if a given window handle belongs to the host terminal/agent or this harness."""
+    if not hwnd:
+        return False
     try:
         import win32process
         _, pid = win32process.GetWindowThreadProcessId(hwnd)
@@ -84,34 +144,54 @@ def classify_action_risk(
     return {"risk": ActionRiskLevel.LOW_RISK_WRITE, "allowed": True, "reason": "Unclassified action default"}
 
 
+def _get_effective_hwnd(hwnd: Optional[int]) -> Optional[int]:
+    """Resolves explicit HWND or falls back to the current foreground window."""
+    if hwnd:
+        return hwnd
+    try:
+        fg = ctypes.windll.user32.GetForegroundWindow()
+        return int(fg) if fg else None
+    except Exception:
+        return None
+
+
 def validate_target_action(hwnd: Optional[int], action_name: str, keys: Optional[list] = None) -> Tuple[bool, str]:
     """
     Validates if an action is safe to execute.
-    Blocks closing the AGY CLI terminal window or dangerous system hotkeys.
+    Blocks closing the host terminal window (even when hwnd=None and foreground is protected)
+    and blocks dangerous OS-level hotkeys.
     """
-    if hwnd and is_window_protected(hwnd):
-        if action_name in ("close", "terminate"):
-            return False, "SAFETY_BLOCKED: Cannot close the AGY CLI terminal window."
-        if action_name == "hotkey" and keys:
-            normalized_keys = [str(k).lower().strip() for k in keys]
-            if "alt" in normalized_keys and "f4" in normalized_keys:
-                return False, "SAFETY_BLOCKED: Alt+F4 on AGY CLI terminal is forbidden."
+    act = (action_name or "").lower().strip()
+    normalized_keys = _normalize_key_tokens(keys)
 
-    # General dangerous hotkey filter
-    if action_name == "hotkey" and keys:
-        norm = [str(k).lower().strip() for k in keys]
-        if "ctrl" in norm and "alt" in norm and "del" in norm:
+    # General dangerous hotkey filter (always blocked regardless of target window)
+    if act == "hotkey" and normalized_keys:
+        if (normalized_keys & _CTRL_ALIASES) and (normalized_keys & _ALT_ALIASES) and (normalized_keys & _DEL_ALIASES):
             return False, "SAFETY_BLOCKED: Ctrl+Alt+Del cannot be synthesized."
+
+    # Check host terminal protection (explicit hwnd or active foreground window for destructive actions)
+    is_destructive = act in ("close", "terminate") or (
+        act == "hotkey" and bool(normalized_keys & _ALT_ALIASES) and ("f4" in normalized_keys)
+    )
+    if is_destructive:
+        effective_hwnd = _get_effective_hwnd(hwnd)
+        if effective_hwnd and is_window_protected(effective_hwnd):
+            if act in ("close", "terminate"):
+                return False, "SAFETY_BLOCKED: Cannot close the host terminal window."
+            return False, "SAFETY_BLOCKED: Alt+F4 on the host terminal is forbidden."
 
     return True, ""
 
 
 def is_process_elevated(pid: int) -> bool:
     """Checks if a target process is running as Administrator (UIPI warning)."""
+    h_proc = None
+    token = None
     try:
+        import win32api
+        import win32con
         import win32process
         import win32security
-        import win32con
 
         h_proc = win32process.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         token = win32security.OpenProcessToken(h_proc, win32con.TOKEN_QUERY)
@@ -119,3 +199,12 @@ def is_process_elevated(pid: int) -> bool:
         return bool(elevation)
     except Exception:
         return False
+    finally:
+        try:
+            import win32api
+            if token:
+                win32api.CloseHandle(token)
+            if h_proc:
+                win32api.CloseHandle(h_proc)
+        except Exception:
+            pass

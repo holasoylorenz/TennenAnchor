@@ -66,7 +66,7 @@ tennenanchor = "harness:main"
 desktop-harness = "harness:main"
 
 [tool.setuptools]
-packages = ["core", "actuation", "perception", "agent", "eda", "policies"]
+packages = ["core", "actuation", "perception", "agent", "eda", "policies", "benchmarks"]
 py-modules = ["harness", "mcp_server"]
 
 [tool.setuptools.package-data]

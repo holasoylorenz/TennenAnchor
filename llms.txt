@@ -38,6 +38,9 @@ py -3 harness.py recipe ltspice run_simulation
 - `app_query(app)`: Introspects registered application profiles, states, and verified recipes.
 - `app_execute_recipe(app, recipe, params)`: Pinned HWND atomic transaction execution.
 - `app_record_struggle(...)`: Writes operational quirks to persistent friction ledger.
+- `app_design_circuit(circuit_type, params, output_path)`: Synthesizes DRC-verified LTspice `.asc` schematics.
+- `app_lint_circuit(path)`: Validates `.asc` schematics for floating pins and symbol collisions.
+- `policy_execute(policy_id, params)`: Executes declarative Behavior Tree desktop policies.
 
 ## Key Files & References
 - `AGENTS.md`: Operational runtime guide, focus invariants, and CLI-to-MCP translations for AI agents.

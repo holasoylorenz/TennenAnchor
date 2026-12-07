@@ -4,7 +4,7 @@ See [AGENTS.md](AGENTS.md) for full architectural guidelines, invariants, and Ap
 
 ## Quickstart Commands
 ```powershell
-# 1. Run unit test suite (fast verification, 47 tests, ~5s)
+# 1. Run unit test suite (fast verification, 108 tests, ~5s)
 py -3 -m pytest
 
 # 2. Inspect active foreground window (Tier 1 UIA, <35ms)

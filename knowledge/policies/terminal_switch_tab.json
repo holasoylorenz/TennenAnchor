@@ -49,6 +49,7 @@
               "type": "uia_select",
               "control_type": "TabItem",
               "index": "{index}",
+              "one_based": true,
               "wait_ms": 250
             }
           }

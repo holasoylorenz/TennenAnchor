@@ -353,8 +353,6 @@ class WikiRacer:
                 print(f"  RLCD Probabilities      : {prob_dist}")
                 print(f"  Decision Cost           : ${cost:.6f}")
 
-                print(f"  Decision Cost           : ${cost:.6f}")
-
             # ACTUATE PHYSICAL MOUSE LEFT CLICK ON LINK
             print(f"  Actuating Physical LEFT CLICK on '{chosen_link}'...")
             click_success = self.physical_left_click_link(chosen_link)

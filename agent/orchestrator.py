@@ -87,24 +87,37 @@ class MethodOrchestrator:
         out_path = plan.get("output_path") or f"outputs/{circuit_type}.asc"
 
         synth_res = synthesize_circuit_topology(circuit_type=circuit_type, params=params, output_path=out_path)
+        if synth_res.get("status") != "ok":
+            err = synth_res.get("error", f"Synthesis failed for '{circuit_type}'")
+            results["steps"].append({"step": "design_circuit", "status": "error", "error": err})
+            results["status"] = "error"
+            results["error"] = err
+            results["execution_time_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+            print(f"  [Error] Synthesis failed: {err}")
+            return results
+
         design_res = synth_res.get("summary", f"[CIRCUIT SYNTHESIZED: {circuit_type}]")
         results["steps"].append({"step": "design_circuit", "result": design_res})
         print(f"  Synthesis   : {design_res.strip()}")
 
+        actual_asc_path = synth_res.get("top_path") or synth_res.get("file") or out_path
         linter = CircuitLinter()
-        lint_report = format_lint_report(linter.lint_file(out_path))
+        lint_report = format_lint_report(linter.lint_file(actual_asc_path))
         results["steps"].append({"step": "lint_circuit", "result": lint_report})
         print(f"  DRC Lint    : {lint_report.strip()}")
+
+        desktop_failed_error: Optional[str] = None
 
         # Step 3: Verified Closed-Loop Desktop Execution (0 tokens)
         if plan.get("run_simulation", True):
             print("\n[Step 3/3] Executing closed-loop desktop recipes in LTspice (0 tokens)...")
-            abs_asc_path = str(Path(out_path).resolve())
+            abs_asc_path = str(Path(actual_asc_path).resolve())
             profile = self.runner.registry.get("ltspice")
 
             if not profile:
-                logger.error("App profile 'ltspice' not found in registry.")
-                results["steps"].append({"step": "execute_recipes", "error": "Profile 'ltspice' not found."})
+                desktop_failed_error = "App profile 'ltspice' not found in registry."
+                logger.error(desktop_failed_error)
+                results["steps"].append({"step": "execute_recipes", "error": desktop_failed_error})
             else:
                 # Load schematic into LTspice
                 print(f"  Actuating recipe: open_schematic({abs_asc_path})...")
@@ -116,7 +129,8 @@ class MethodOrchestrator:
                 results["steps"].append({"step": "open_schematic", "result": open_res})
 
                 if open_res.get("status") != "ok":
-                    print(f"  [Warning] open_schematic returned: {open_res.get('error') or open_res.get('status')}")
+                    desktop_failed_error = f"open_schematic failed: {open_res.get('error') or open_res.get('status')}"
+                    print(f"  [Warning] {desktop_failed_error}")
                     self.tracker.record(
                         app="ltspice",
                         action="recipe_open_schematic",
@@ -124,23 +138,39 @@ class MethodOrchestrator:
                         symptom=str(open_res.get("error")),
                         severity="medium",
                     )
-
-                # Run SPICE simulation
-                print("  Actuating recipe: run_simulation()...")
-                sim_res = self.runner.execute(
-                    profile=profile,
-                    recipe_id="run_simulation",
-                )
-                results["steps"].append({"step": "run_simulation", "result": sim_res})
-
-                if sim_res.get("status") == "ok":
-                    print("  Simulation  : SUCCESS (Waveform viewer detected)")
                 else:
-                    print(f"  Simulation  : {sim_res.get('status')} - {sim_res.get('error')}")
+                    # Run SPICE simulation only after schematic loaded cleanly
+                    print("  Actuating recipe: run_simulation()...")
+                    sim_res = self.runner.execute(
+                        profile=profile,
+                        recipe_id="run_simulation",
+                        hwnd=open_res.get("pinned_hwnd"),
+                    )
+                    results["steps"].append({"step": "run_simulation", "result": sim_res})
+
+                    if sim_res.get("status") == "ok":
+                        print("  Simulation  : SUCCESS (Waveform viewer detected)")
+                        plot_trace = plan.get("plot_trace")
+                        if plot_trace and "plot_trace" in profile.recipes:
+                            print(f"  Actuating recipe: plot_trace({plot_trace})...")
+                            plot_res = self.runner.execute(
+                                profile=profile,
+                                recipe_id="plot_trace",
+                                params={"trace": str(plot_trace)},
+                                hwnd=sim_res.get("pinned_hwnd"),
+                            )
+                            results["steps"].append({"step": "plot_trace", "result": plot_res})
+                    else:
+                        desktop_failed_error = f"run_simulation failed: {sim_res.get('error') or sim_res.get('status')}"
+                        print(f"  Simulation  : {sim_res.get('status')} - {sim_res.get('error')}")
 
         total_time_ms = (time.perf_counter() - t0) * 1000
         results["execution_time_ms"] = round(total_time_ms, 2)
-        results["status"] = "completed"
+        if desktop_failed_error:
+            results["status"] = "error"
+            results["error"] = desktop_failed_error
+        else:
+            results["status"] = "completed"
 
         print("\n" + "=" * 60)
         print(f"  TASK COMPLETE in {total_time_ms / 1000:.2f}s")

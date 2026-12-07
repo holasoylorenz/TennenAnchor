@@ -13,23 +13,33 @@ import sys
 import time
 from typing import Any, Dict
 
-from actuation.controller import DesktopController
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 from core.app_ast import ProfileRegistry
-from core.dpi import get_screen_metrics, init_dpi_awareness
+from core.dpi import init_dpi_awareness
 from core.playbook_runner import PlaybookRunner
 from core.struggle_tracker import StruggleTracker
 from perception.edge_parser import EdgeUIAParser
 from perception.screenshot_escalator import ScreenshotEscalator
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
+logging.getLogger("comtypes").setLevel(logging.WARNING)
 logger = logging.getLogger("tennenanchor.cli")
 
 
 def cmd_inspect(args: argparse.Namespace) -> None:
     """Inspects active window using Tier 1 Edge AI parser."""
+    max_depth = getattr(args, "max_depth", None)
     parser = EdgeUIAParser()
     t0 = time.perf_counter()
-    res = parser.parse_active_window(query=args.query)
+    res = parser.parse_active_window(
+        query=args.query,
+        mode=getattr(args, "mode", "summary"),
+        max_depth=max_depth,
+    )
     dt = (time.perf_counter() - t0) * 1000
 
     print(f"\n--- Tier 1 Edge Perception (Latency: {dt:.1f}ms) ---")
@@ -73,9 +83,9 @@ def cmd_benchmark(args: argparse.Namespace) -> None:
         print("\n----------------------------------------------------\n")
         return
 
-    from benchmarks.run_benchmarks import run_benchmark, generate_benchmark_markdown
+    from benchmarks.run_benchmarks import generate_benchmark_markdown, run_benchmark
 
-    samples = getattr(args, "samples", 25)
+    samples = max(1, getattr(args, "samples", 25))
     print(f"\n--- Running Empirical Benchmark Suite (N={samples}) ---")
     data = run_benchmark(num_samples=samples)
 
@@ -89,7 +99,7 @@ def cmd_benchmark(args: argparse.Namespace) -> None:
     print("-" * 56)
     print(f"Tier 1: Edge UIA Crawl     {lat['tier1_edge_median']:>8.1f} ms     {lat['tier1_edge_p95']:>8.1f} ms")
     print(f"Tier 2: Visual Escalation  {lat['tier2_vision_median']:>8.1f} ms     {lat['tier2_vision_p95']:>8.1f} ms")
-    print(f"App-AST State Matching            < 2.5 ms          < 4.0 ms")
+    print("App-AST State Matching            < 2.5 ms          < 4.0 ms")
     print("-" * 56)
 
     raw_15 = 15 * tok["baseline_raw_uia_tokens"]
@@ -134,7 +144,7 @@ def cmd_ast(args: argparse.Namespace) -> None:
         profile = registry.get(args.app)
         if not profile:
             print(f"App profile '{args.app}' not found. Available apps: {', '.join(apps)}")
-            return
+            sys.exit(1)
         print(f"\n=== App-AST Profile: {profile.name} ({profile.app_id}) ===")
         print(f"Executable Patterns: {profile.executable_patterns}")
         print("\n--- States ---")
@@ -176,12 +186,15 @@ def cmd_recipe(args: argparse.Namespace) -> None:
     runner = PlaybookRunner(registry=registry)
     res = runner.execute(profile=profile, recipe_id=args.recipe, params=params, record=record_flag)
 
+    status_str = str(res.get("status", "error")).upper()
     print(f"\n--- Recipe Execution Result: {args.recipe} ---")
-    print(f"Status          : {res.get('status').upper()}")
+    print(f"Status          : {status_str}")
     print(f"Steps Completed : {res.get('steps_completed')}/{res.get('total_steps')}")
     print(f"Duration        : {res.get('duration_ms')}ms")
     print(f"Initial State   : {res.get('initial_state')}")
     print(f"Final State     : {res.get('final_state')}")
+    if res.get("state_verified") is not None:
+        print(f"State Verified  : {res.get('state_verified')}")
     if res.get("pinned_hwnd"):
         print(f"Pinned HWND     : {res.get('pinned_hwnd')}")
     if res.get("recording_path"):
@@ -190,6 +203,9 @@ def cmd_recipe(args: argparse.Namespace) -> None:
         print(f"Artifacts       : {json.dumps(res.get('artifacts'), indent=2)}")
     if res.get("error"):
         print(f"Error           : {res.get('error')}")
+    if res.get("status") != "ok":
+        sys.exit(1)
+
 
 def cmd_policy(args: argparse.Namespace) -> None:
     """Executes or lists abstract Behavior Tree policies."""
@@ -200,8 +216,8 @@ def cmd_policy(args: argparse.Namespace) -> None:
         policies = engine.list_policies()
         print("\n--- Registered Abstract Behavior Policies ---")
         for p in policies:
-            print(f"  • {p['policy_id']} ({p['domain']}): {p['name']}")
-            if p.get('description'):
+            print(f"  - {p['policy_id']} ({p['domain']}): {p['name']}")
+            if p.get("description"):
                 print(f"    {p['description']}")
         print("---------------------------------------------\n")
         return
@@ -220,11 +236,13 @@ def cmd_policy(args: argparse.Namespace) -> None:
     if res.get("telemetry"):
         print(f"Telemetry Steps : {len(res['telemetry'])}")
         for t in res["telemetry"]:
-            b_info = t.get('chosen_branch') or t.get('failed_branch') or t.get('failing_step') or ""
+            b_info = t.get("chosen_branch") or t.get("failed_branch") or t.get("failing_step") or ""
             print(f"  [{t.get('event')}] node={t.get('node_id')} branch={b_info} latency={t.get('latency_ms', 0):.1f}ms")
     if res.get("error"):
         print(f"Error           : {res.get('error')}")
     print("---------------------------------------------\n")
+    if res.get("status") != "ok":
+        sys.exit(1)
 
 
 def cmd_launch(args: argparse.Namespace) -> None:
@@ -243,13 +261,14 @@ def cmd_launch(args: argparse.Namespace) -> None:
         print(f"Successfully launched/focused '{profile.name}' (HWND: {hwnd}).")
     except Exception as e:
         print(f"Launch failed: {e}")
+        sys.exit(1)
 
 
 def cmd_sync(args: argparse.Namespace) -> None:
     """Checks buffer synchronization and file hash status."""
+    from pathlib import Path
     from core.buffer_sync import BufferSyncManager
     from core.lifecycle import AppLifecycleBroker
-    from pathlib import Path
 
     doc_path = Path(args.path).resolve()
     if not doc_path.exists():
@@ -378,19 +397,19 @@ def cmd_agent(args: argparse.Namespace) -> None:
 
 def cmd_lint(args: argparse.Namespace) -> None:
     """Validates schematic files against physical design rules and compiles metadata ledger."""
-    from core.circuit_linter import CircuitLinter
-    from core.circuit_builder import build_circuit_topology_metadata_ledger
     from pathlib import Path
+    from core.circuit_builder import build_circuit_topology_metadata_ledger
+    from core.circuit_linter import CircuitLinter
 
     linter = CircuitLinter()
     if args.path:
         target = Path(args.path)
         if target.is_dir():
-            files = sorted(list(target.glob("*.asc")) + list(target.glob("*/*.asc")))
+            files = sorted(target.rglob("*.asc"))
         else:
             files = [target]
     else:
-        files = sorted(list(Path("outputs").glob("*.asc")) + list(Path("outputs").glob("*/*.asc")))
+        files = sorted(Path("outputs").rglob("*.asc"))
 
     print("\n--- Circuit Schematic Topology & Cleanliness Audit ---")
     print(f"{'Schematic File':<32} {'Score':>5} {'Clean':<6} {'Pins':>5} {'Wires':>6} {'Unconnected':>11} {'Collisions':>10}")
@@ -412,8 +431,9 @@ def cmd_lint(args: argparse.Namespace) -> None:
 
     print("-" * 82)
 
-    ledger = build_circuit_topology_metadata_ledger()
-    print(f"Topology Metadata Ledger: knowledge/circuit_topology_metadata.json ({ledger['verified_schematics_count']} verified clean designs)\n")
+    if not getattr(args, "no_ledger", False):
+        ledger = build_circuit_topology_metadata_ledger()
+        print(f"Topology Metadata Ledger: knowledge/circuit_topology_metadata.json ({ledger['verified_schematics_count']} verified clean designs)\n")
 
 
 def main() -> None:
@@ -431,10 +451,13 @@ def main() -> None:
     # Lint
     p_lint = subparsers.add_parser("lint", help="Lint schematics for floating pins, collisions, and compile metadata")
     p_lint.add_argument("path", nargs="?", default=None, help="Path to .asc file or folder (default: outputs/)")
+    p_lint.add_argument("--no-ledger", action="store_true", help="Skip rewriting knowledge/circuit_topology_metadata.json")
 
     # Inspect
     p_inspect = subparsers.add_parser("inspect", help="Inspect active foreground window")
     p_inspect.add_argument("--query", "-q", type=str, default=None, help="Filter elements by query")
+    p_inspect.add_argument("--mode", choices=["summary", "find", "all"], default="summary", help="Perception detail mode")
+    p_inspect.add_argument("--max-depth", type=int, default=None, help="Override UIA walk max depth (default: 8)")
 
     # Escalate
     p_esc = subparsers.add_parser("escalate", help="Capture visual screenshot (Tier 2)")
@@ -468,7 +491,7 @@ def main() -> None:
     p_policy.add_argument("--list-all", "-l", action="store_true", help="List all registered abstract policies")
 
     # Launch (Lifecycle Broker)
-    p_launch = subparsers.add_parser("launch", help="Ensure app is running and focused via Shell COM Broker")
+    p_launch = subparsers.add_parser("launch", help="Ensure app is running and focused via AppLifecycleBroker")
     p_launch.add_argument("app", type=str, help="Application ID (e.g. ltspice)")
 
     # Sync (Buffer Sync Manager)
@@ -483,30 +506,23 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    if args.command == "agent":
-        cmd_agent(args)
-    elif args.command == "showcase":
-        cmd_showcase(args)
-    elif args.command == "lint":
-        cmd_lint(args)
-    elif args.command == "inspect":
-        cmd_inspect(args)
-    elif args.command == "escalate":
-        cmd_escalate(args)
-    elif args.command == "benchmark":
-        cmd_benchmark(args)
-    elif args.command == "struggles":
-        cmd_struggles(args)
-    elif args.command == "ast":
-        cmd_ast(args)
-    elif args.command == "recipe":
-        cmd_recipe(args)
-    elif args.command == "policy":
-        cmd_policy(args)
-    elif args.command == "launch":
-        cmd_launch(args)
-    elif args.command == "sync":
-        cmd_sync(args)
+    dispatch = {
+        "agent": cmd_agent,
+        "showcase": cmd_showcase,
+        "lint": cmd_lint,
+        "inspect": cmd_inspect,
+        "escalate": cmd_escalate,
+        "benchmark": cmd_benchmark,
+        "struggles": cmd_struggles,
+        "ast": cmd_ast,
+        "recipe": cmd_recipe,
+        "policy": cmd_policy,
+        "launch": cmd_launch,
+        "sync": cmd_sync,
+    }
+    handler = dispatch.get(args.command)
+    if handler:
+        handler(args)
     else:
         parser.print_help()
 

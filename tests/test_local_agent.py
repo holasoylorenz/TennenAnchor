@@ -69,13 +69,14 @@ def test_local_llama_client_plan_eda_goal():
     assert usage["estimated_cost_usd"] == 0.0
 
 
-def test_local_mcp_agent_run_turn_orchestration():
+def test_local_mcp_agent_run_turn_orchestration(tmp_path):
     agent = LocalMCPAgent()
+    out_asc = tmp_path / "test_rc_turn.asc"
     mock_client = MagicMock()
     mock_client.plan_eda_goal.return_value = {
         "circuit_type": "rc_filter",
         "params": {"r_kohm": 10, "c_nf": 100},
-        "output_path": "outputs/test_rc_turn.asc",
+        "output_path": str(out_asc),
         "run_simulation": False,
     }
     mock_client.last_usage = {"total_tokens": 250, "estimated_cost_usd": 0.0}
@@ -85,6 +86,7 @@ def test_local_mcp_agent_run_turn_orchestration():
     res = agent.run_turn("synthesize rc filter with 10k and 100nF", conversation_history=history)
 
     assert res["status"] in ("completed", "ok")
+    assert out_asc.exists()
     assert len(history) == 2
     assert history[0]["role"] == "user"
     assert history[1]["role"] == "assistant"

@@ -6,7 +6,7 @@ Closed-loop, state-verified Windows Computer-Use Runtime & MCP Server for AI age
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D6.svg)](https://microsoft.com/windows)
 [![MCP Protocol](https://img.shields.io/badge/MCP-JSON--RPC%202.0-8A2BE2.svg)](https://modelcontextprotocol.io)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-82%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-108%20passed-brightgreen.svg)](tests/)
 
 ---
 
@@ -232,6 +232,9 @@ Connect TennenAnchor to Claude Desktop, Cursor, or Antigravity CLI via stdio JSO
 | `app_query` | Query App-AST profiles, states, and verified recipes. | `app` (e.g. `'ltspice'`) |
 | `app_execute_recipe`| Executes pinned HWND macro recipe with dual-channel verification. | `app`, `recipe`, `params`, `record` |
 | `app_record_struggle`| Persist UI quirks or operational friction to ledger. | `app`, `action`, `symptom`, `resolution` |
+| `app_design_circuit` | Synthesize DRC-verified LTspice schematics (`.asc`) on disk. | `circuit_type`, `params`, `output_path` |
+| `app_lint_circuit` | Validate `.asc` schematics for floating pins and collisions. | `path` |
+| `policy_execute` | Execute declarative Behavior Tree policies with fallback weighting. | `policy_id`, `params` |
 
 ---
 

@@ -53,9 +53,19 @@ class BufferSyncManager:
         if not hwnd or hwnd <= 0:
             return False
         title = self.get_window_title(hwnd).lower()
+        if not title:
+            return False
         fname = Path(file_path).name.lower()
         stem = Path(file_path).stem.lower()
-        return fname in title or f"[{fname}]" in title or f"[{stem}]" in title
+        if fname in title or f"[{fname}]" in title or f"[{stem}]" in title:
+            return True
+        # Modern Win11 apps (e.g. Notepad, Word) may omit the extension in the title bar
+        # Match delimited stems only (e.g. "notes - notepad", "*notes - notepad") to avoid false positives
+        if len(stem) >= 3:
+            for prefix in ("", "*", "● "):
+                if title.startswith(f"{prefix}{stem} - ") or title.startswith(f"{prefix}{stem} – "):
+                    return True
+        return False
 
     def plan_reload_strategy(
         self,
@@ -88,6 +98,7 @@ class BufferSyncManager:
                 "file_path": str(p),
                 "file_hash": current_hash,
                 "is_active": True,
+                "is_dirty_on_disk": is_dirty_on_disk,
             }
         else:
             return {
@@ -97,6 +108,7 @@ class BufferSyncManager:
                 "file_path": str(p),
                 "file_hash": current_hash,
                 "is_active": False,
+                "is_dirty_on_disk": is_dirty_on_disk,
             }
 
     def record_document_loaded(self, file_path: Path | str, hwnd: Optional[int] = None) -> None:

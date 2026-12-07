@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageDraw
 
-from core.dpi import get_screen_metrics, ensure_interactive_desktop
+from core.dpi import clamp_rect_to_screen, ensure_interactive_desktop, get_screen_metrics
 
 logger = logging.getLogger("tennenanchor.recorder")
 user32 = ctypes.windll.user32
@@ -89,7 +89,7 @@ class WindowScopedRecorder:
         return self
 
     def _get_target_bbox(self) -> Optional[Dict[str, int]]:
-        """Computes physical bounding box for the pinned HWND, or falls back to desktop."""
+        """Computes physical bounding box for the pinned HWND (clamped to screen), or falls back to desktop."""
         if (
             self.hwnd
             and user32.IsWindow(self.hwnd)
@@ -101,14 +101,11 @@ class WindowScopedRecorder:
                 w = rect.right - rect.left
                 h = rect.bottom - rect.top
                 if w > 50 and h > 50:
-                    return {
-                        "left": rect.left,
-                        "top": rect.top,
-                        "width": w,
-                        "height": h,
-                    }
+                    clamped = clamp_rect_to_screen(rect.left, rect.top, w, h)
+                    if clamped and clamped["width"] > 50 and clamped["height"] > 50:
+                        return clamped
 
-        # Fallback to primary screen
+        # Fallback to virtual desktop
         metrics = get_screen_metrics()
         return {
             "left": metrics["left"],
@@ -158,7 +155,7 @@ class WindowScopedRecorder:
         Returns the Path to the compiled GIF, or None if no frames were captured.
         Thread-safe and idempotent.
         """
-        if self._is_stopped and self._compiled_gif:
+        if self._is_stopped:
             return self._compiled_gif
 
         self._stop_event.set()
@@ -177,6 +174,7 @@ class WindowScopedRecorder:
         logger.info("WindowScopedRecorder: Processing %d captured frames...", len(frames_to_process))
 
         processed: List[Image.Image] = []
+        canvas_size: Optional[Tuple[int, int]] = None
 
         for raw_img, status_text in frames_to_process:
             w, h = raw_img.size
@@ -193,12 +191,25 @@ class WindowScopedRecorder:
                 frame = raw_img.copy()
                 new_w, new_h = w, h
 
+            # Normalize dimensions if the window was resized mid-recording
+            if canvas_size is None:
+                canvas_size = (new_w, new_h)
+            elif (new_w, new_h) != canvas_size:
+                fitted = Image.new("RGB", canvas_size, (18, 22, 30))
+                scale_fit = min(canvas_size[0] / float(new_w), canvas_size[1] / float(new_h))
+                fw = max(1, int(new_w * scale_fit))
+                fh = max(1, int(new_h * scale_fit))
+                resized = frame.resize((fw, fh), Image.Resampling.BILINEAR)
+                fitted.paste(resized, ((canvas_size[0] - fw) // 2, (canvas_size[1] - fh) // 2))
+                frame = fitted
+                new_w, new_h = canvas_size
+
             # Render Telemetry HUD Banner at bottom
             draw = ImageDraw.Draw(frame)
             banner_height = 24
             banner_top = max(0, new_h - banner_height)
 
-            # Dark translucent banner
+            # Dark banner
             draw.rectangle([(0, banner_top), (new_w, new_h)], fill=(18, 22, 30))
 
             # Cyan status indicator pill
@@ -241,8 +252,13 @@ class WindowScopedRecorder:
 
         dt_proc = (time.perf_counter() - t0) * 1000.0
         file_size_kb = out_path.stat().st_size / 1024.0
-        logger.info("WindowScopedRecorder: Compiled %s (%.1f KB, %d frames) in %.1fms",
-                    out_path.name, file_size_kb, len(processed), dt_proc)
+        logger.info(
+            "WindowScopedRecorder: Compiled %s (%.1f KB, %d frames) in %.1fms",
+            out_path.name,
+            file_size_kb,
+            len(processed),
+            dt_proc,
+        )
 
         with self._lock:
             self._raw_frames.clear()

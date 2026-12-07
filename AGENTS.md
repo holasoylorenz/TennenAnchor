@@ -20,7 +20,7 @@ All commands assume Windows 10/11 with Python 3.10+ and Per-Monitor v2 DPI aware
 # 0. One-time setup (install dependencies in editable mode)
 py -3 -m pip install -e .
 
-# 1. Run unit test suite (fast verification, 82 tests, ~10s)
+# 1. Run unit test suite (fast verification, 108 tests, ~5s)
 py -3 -m pytest
 
 # 2. Inspect active foreground window (Tier 1 UIA, <35ms)
@@ -113,6 +113,9 @@ It communicates over **stdio JSON-RPC 2.0** with strict stream isolation:
 | `app_query` | Introspects registered App-AST profiles, states, recipes, domain hints, and friction ledger. | `app` (optional string, e.g. `'ltspice'`, omit for list) |
 | `app_execute_recipe`| Executes multi-step App-AST macro with HWND pinning, focus protection, dual verification, and optional GIF recording. | `app` (string), `recipe` (string), `params` (object), `record` (optional bool) |
 | `app_record_struggle`| Logs operational quirks, state mismatches, or UI failures into persistent ledger. | `app`, `action`, `symptom`, `resolution`, `refinement`, `category`, `severity` |
+| `app_design_circuit` | Synthesizes DRC-verified LTspice schematics (`.asc`) with parameter normalization. | `circuit_type`, `params`, `output_path` |
+| `app_lint_circuit` | Validates `.asc` schematics for floating pins, collisions, and cleanliness score. | `path` |
+| `policy_execute` | Executes declarative Behavior Tree policy graphs with dynamic fallback re-weighting. | `policy_id`, `params` |
 
 ---
 
@@ -125,7 +128,7 @@ Do not manually click through dialogs or menus when an App-AST recipe exists.
 
 ### Rule 2: Application Lifecycle & Launch Strategy
 TennenAnchor manages target desktop applications seamlessly:
-- **Cold-Start Launching**: If an application is not running, TennenAnchor uses the native interactive Windows Searchbar sequence (`Win` key $\to$ types app name $\to$ `Enter`). This operates within the user's interactive desktop shell, bypassing console isolation traps, and launches the application in <1 second.
+- **Cold-Start Launching**: If an application is not running, TennenAnchor resolves the executable via PATH, Windows App Paths registry, or bounded-depth scan (<50ms) and spawns it directly onto `winsta0\default` via Win32 `CreateProcess` (with interactive Windows Searchbar as fallback). This bypasses console isolation traps and OS locale mismatches, launching apps in <1 second.
 - **Existing Instances**: If the application is already open, TennenAnchor discovers its HWND via ctypes enumeration, un-minimizes it, asserts focus, and executes closed-loop macro recipes automatically.
 - **Recipe Integration**: All recipes (`app_execute_recipe`) automatically ensure the target application is running and focused before executing steps.
 

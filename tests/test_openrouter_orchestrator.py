@@ -97,12 +97,13 @@ def test_openrouter_client_triage_failure():
     assert decision["confidence"] == 0.94
 
 
-def test_method_orchestrator_end_to_end_mock():
+def test_method_orchestrator_end_to_end_mock(tmp_path):
     client = OpenRouterClient(api_key="sk-or-mock-test-key")
+    out_asc = tmp_path / "test_orchestrator_rc.asc"
     mock_plan = {
         "circuit_type": "rc_filter",
         "params": {"r_kohm": 10, "c_nf": 100},
-        "output_path": "outputs/test_orchestrator_rc.asc",
+        "output_path": str(out_asc),
         "run_simulation": False,
     }
 
@@ -116,6 +117,7 @@ def test_method_orchestrator_end_to_end_mock():
         res = orchestrator.run_goal("design a simple 10k 100n rc filter")
 
     assert res["status"] == "completed"
+    assert out_asc.exists()
     assert res["tokens"]["total_tokens"] == 320
     assert res["cost_usd"] == 0.00003
     assert len(res["steps"]) == 2  # design and lint (simulation was False)

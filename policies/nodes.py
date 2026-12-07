@@ -9,12 +9,133 @@ Implements the formal Behavior Tree specification for robust OS-level interactio
 
 from __future__ import annotations
 
+import ast
 from enum import Enum
 import logging
+import operator
 import time
 from typing import Any, Callable, Dict, List, Optional, Union
 
 logger = logging.getLogger("tennenanchor.policies")
+
+_SAFE_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+}
+_SAFE_UNARYOPS = {
+    ast.Not: operator.not_,
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+_SAFE_CMPOPS = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+    ast.In: lambda a, b: a in b,
+    ast.NotIn: lambda a, b: a not in b,
+}
+
+
+def _safe_eval_ast(node: ast.AST, env: Dict[str, Any]) -> Any:
+    """Strictly evaluates safe boolean/arithmetic/comparison AST nodes without allowing code execution."""
+    if isinstance(node, ast.Expression):
+        return _safe_eval_ast(node.body, env)
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id in env:
+            return env[node.id]
+        raise KeyError(f"Unknown variable '{node.id}'")
+    if isinstance(node, ast.List):
+        return [_safe_eval_ast(e, env) for e in node.elts]
+    if isinstance(node, ast.Tuple):
+        return tuple(_safe_eval_ast(e, env) for e in node.elts)
+    if isinstance(node, ast.Set):
+        return {_safe_eval_ast(e, env) for e in node.elts}
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARYOPS:
+        return _SAFE_UNARYOPS[type(node.op)](_safe_eval_ast(node.operand, env))
+    if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
+        return _SAFE_BINOPS[type(node.op)](_safe_eval_ast(node.left, env), _safe_eval_ast(node.right, env))
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.And):
+            result: Any = True
+            for val in node.values:
+                result = _safe_eval_ast(val, env)
+                if not result:
+                    return result
+            return result
+        if isinstance(node.op, ast.Or):
+            result = False
+            for val in node.values:
+                result = _safe_eval_ast(val, env)
+                if result:
+                    return result
+            return result
+    if isinstance(node, ast.Compare):
+        left = _safe_eval_ast(node.left, env)
+        for op, comparator in zip(node.ops, node.comparators):
+            if type(op) not in _SAFE_CMPOPS:
+                raise ValueError(f"Unsupported comparison operator: {type(op).__name__}")
+            right = _safe_eval_ast(comparator, env)
+            if not _SAFE_CMPOPS[type(op)](left, right):
+                return False
+            left = right
+        return True
+    raise ValueError(f"Disallowed expression node: {type(node).__name__}")
+
+
+def safe_eval_expression(expr: str, env: Dict[str, Any]) -> bool:
+    """Safely evaluates a declarative condition expression against context variables."""
+    tree = ast.parse(expr, mode="eval")
+    return bool(_safe_eval_ast(tree, env))
+
+
+_CONTROL_TYPE_ALIASES: Dict[str, tuple] = {
+    "button": ("button", "buttoncontrol", "btn"),
+    "btn": ("button", "buttoncontrol", "btn"),
+    "edit": ("edit", "editcontrol", "documentcontrol"),
+    "document": ("document", "documentcontrol", "edit"),
+    "menuitem": ("menuitem", "menuitemcontrol", "menu"),
+    "menu": ("menuitem", "menuitemcontrol", "menu"),
+    "checkbox": ("checkbox", "checkboxcontrol", "check"),
+    "check": ("checkbox", "checkboxcontrol", "check"),
+    "radiobutton": ("radiobutton", "radiobuttoncontrol", "radio"),
+    "radio": ("radiobutton", "radiobuttoncontrol", "radio"),
+    "combobox": ("combobox", "comboboxcontrol", "combo"),
+    "combo": ("combobox", "comboboxcontrol", "combo"),
+    "tabitem": ("tabitem", "tabitemcontrol", "tab"),
+    "tab": ("tabitem", "tabitemcontrol", "tab"),
+    "hyperlink": ("hyperlink", "hyperlinkcontrol", "link"),
+    "link": ("hyperlink", "hyperlinkcontrol", "link"),
+    "listitem": ("listitem", "listitemcontrol", "item"),
+    "item": ("listitem", "listitemcontrol", "item"),
+    "treeitem": ("treeitem", "treeitemcontrol", "tree"),
+    "tree": ("treeitem", "treeitemcontrol", "tree"),
+}
+
+
+def _find_uia_controls_by_type(root_ctrl: Any, control_type: str, max_depth: int = 8) -> List[Any]:
+    """Walks UIA descendants to find controls matching `control_type` (e.g. 'TabItem' or 'TabItemControl')."""
+    import uiautomation as auto
+
+    target_norm = control_type.strip().lower()
+    target_with_suffix = target_norm if target_norm.endswith("control") else f"{target_norm}control"
+    matches: List[Any] = []
+    for ctrl, _ in auto.WalkControl(root_ctrl, includeTop=False, maxDepth=max_depth):
+        try:
+            c_name = (ctrl.ControlTypeName or "").lower()
+            if c_name in (target_norm, target_with_suffix):
+                matches.append(ctrl)
+        except Exception:
+            continue
+    return matches
 
 
 class NodeStatus(str, Enum):
@@ -445,29 +566,37 @@ class ConditionNode(BehaviorNode):
             target_idx = self.predicate.get("index")
             active = ctx.parser.parse_active_window()
             elements = active.get("elements", [])
-            matches = [
-                el for el in elements
-                if (not c_type or el.get("type", "").lower() == c_type.lower())
-            ]
+            if c_type:
+                c_norm = str(c_type).strip().lower()
+                c_base = c_norm[:-7] if c_norm.endswith("control") else c_norm
+                allowed_types = set(_CONTROL_TYPE_ALIASES.get(c_base, (c_norm, c_base))) | {c_norm}
+                matches = [
+                    el for el in elements
+                    if (el.get("type") or "").strip().lower() in allowed_types
+                ]
+            else:
+                matches = list(elements)
             if target_idx is not None:
                 try:
-                    idx = int(target_idx)
-                    if 0 <= idx < len(matches):
-                        return NodeStatus.SUCCESS
+                    idx_str = ctx.interpolate(str(target_idx))
+                    idx = int(idx_str)
+                except (TypeError, ValueError):
                     return NodeStatus.FAILURE
-                except ValueError:
-                    pass
+                one_based = bool(self.predicate.get("one_based", False))
+                pos = idx - 1 if one_based else idx
+                if 0 <= pos < len(matches):
+                    return NodeStatus.SUCCESS
+                return NodeStatus.FAILURE
             if len(matches) > 0:
                 return NodeStatus.SUCCESS
             return NodeStatus.FAILURE
 
-        # Custom boolean expression
+        # Custom boolean expression (safe AST evaluation — never calls raw eval())
         elif pred_type == "expression":
             expr = self.predicate.get("expr", "True")
             try:
-                # Safe evaluation with merged context variables
                 eval_env = {**ctx.params, **ctx.variables}
-                if eval(expr, {"__builtins__": {}}, eval_env):
+                if safe_eval_expression(expr, eval_env):
                     return NodeStatus.SUCCESS
                 return NodeStatus.FAILURE
             except Exception as e:
@@ -519,31 +648,35 @@ class ActionNode(BehaviorNode):
         wait_ms = float(self.action.get("wait_ms", 150))
 
         try:
+            res: Any = None
             # Hotkey dispatch
             if act_type == "hotkey":
                 raw_keys = self.action.get("keys", [])
                 keys = [ctx.interpolate(k) for k in raw_keys]
                 repeat = int(self.action.get("repeat", 1))
                 for _ in range(max(1, repeat)):
-                    ctx.controller.hotkey(keys, target_hwnd=ctx.hwnd)
+                    res = ctx.controller.hotkey(keys, target_hwnd=ctx.hwnd)
+                    if isinstance(res, dict) and res.get("status") != "ok":
+                        logger.warning("ActionNode '%s' hotkey failed: %s", self.node_id, res.get("error"))
+                        return NodeStatus.FAILURE
                     if repeat > 1:
                         time.sleep(0.08)
 
             # Type text
             elif act_type == "type":
                 text = ctx.interpolate(self.action.get("text", ""))
-                ctx.controller.type_text(text, target_hwnd=ctx.hwnd)
+                res = ctx.controller.type_text(text, target_hwnd=ctx.hwnd)
 
             # Single keypress
             elif act_type == "press_key":
                 key = ctx.interpolate(self.action.get("key", ""))
-                ctx.controller.press_key(key, target_hwnd=ctx.hwnd)
+                res = ctx.controller.press_key(key, target_hwnd=ctx.hwnd)
 
             # Direct coordinate click
             elif act_type == "click":
                 x = int(ctx.interpolate(str(self.action.get("x", 0))))
                 y = int(ctx.interpolate(str(self.action.get("y", 0))))
-                ctx.controller.click(x, y, target_hwnd=ctx.hwnd)
+                res = ctx.controller.click(x, y, target_hwnd=ctx.hwnd)
 
             # UIA Accessibility Selection Item Pattern
             elif act_type == "uia_select":
@@ -554,14 +687,16 @@ class ActionNode(BehaviorNode):
                 import uiautomation as auto
                 hwnd = ctx.hwnd or ctx.controller.get_foreground_hwnd()
                 ctrl = auto.ControlFromHandle(hwnd)
-                items = [c for c in ctrl.GetChildren() if c.ControlTypeName == c_type]
-                if 0 <= idx < len(items):
-                    pattern = items[idx].GetSelectionItemPattern()
+                items = _find_uia_controls_by_type(ctrl, c_type)
+                # Support 1-based tab indexing when policies pass 1..N (fallback to 0-based if idx==0)
+                pos = idx - 1 if (idx > 0 and idx <= len(items) and self.action.get("one_based", False)) else idx
+                if 0 <= pos < len(items):
+                    pattern = items[pos].GetSelectionItemPattern()
                     if pattern:
                         pattern.Select()
                     else:
-                        rect = items[idx].BoundingRectangle
-                        ctx.controller.click(rect.xcenter(), rect.ycenter())
+                        rect = items[pos].BoundingRectangle
+                        res = ctx.controller.click(rect.xcenter(), rect.ycenter(), target_hwnd=ctx.hwnd)
                 else:
                     return NodeStatus.FAILURE
 
@@ -572,6 +707,10 @@ class ActionNode(BehaviorNode):
 
             else:
                 logger.warning("Unrecognized action type: %s", act_type)
+                return NodeStatus.FAILURE
+
+            if isinstance(res, dict) and res.get("status") != "ok":
+                logger.warning("ActionNode '%s' failed: %s", self.node_id, res.get("error"))
                 return NodeStatus.FAILURE
 
             if wait_ms > 0:
@@ -644,7 +783,7 @@ class VerifyNode(BehaviorNode):
                 import uiautomation as auto
                 hwnd = ctx.hwnd or ctx.controller.get_foreground_hwnd()
                 ctrl = auto.ControlFromHandle(hwnd)
-                items = [c for c in ctrl.GetChildren() if c.ControlTypeName == c_type]
+                items = _find_uia_controls_by_type(ctrl, c_type)
                 if 0 <= idx < len(items):
                     sel = items[idx].GetSelectionItemPattern()
                     if sel and sel.IsSelected:

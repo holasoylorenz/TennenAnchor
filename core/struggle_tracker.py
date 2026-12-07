@@ -95,9 +95,21 @@ class StruggleTracker:
             "updated_at": datetime.now(timezone.utc).isoformat(),
             "events": [e.to_dict() for e in events],
         }
-        temp_path = self.ledger_path.with_suffix(".tmp")
+        temp_path = self.ledger_path.with_name(
+            f"{self.ledger_path.stem}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
         temp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         temp_path.replace(self.ledger_path)
+
+    @staticmethod
+    def _next_event_id(events: List[FrictionEvent], app_norm: str) -> str:
+        """Generates a unique, monotonic friction event ID."""
+        max_num = len(events)
+        for ev in events:
+            m = re.search(r"_(\d+)$", ev.id)
+            if m:
+                max_num = max(max_num, int(m.group(1)))
+        return f"fric_{app_norm}_{max_num + 1:03d}"
 
     def record(
         self,
@@ -136,7 +148,7 @@ class StruggleTracker:
                     return e
 
             # Generate new event ID
-            event_id = f"fric_{app_norm}_{len(events) + 1:03d}"
+            event_id = self._next_event_id(events, app_norm)
             new_event = FrictionEvent(
                 id=event_id,
                 app=app_norm,
@@ -175,7 +187,7 @@ class StruggleTracker:
             "=" * 78,
         ]
 
-        # Sort by occurrences desc, then severity
+        # Sort by severity desc, then occurrences desc
         severity_weight = {"critical": 4, "high": 3, "medium": 2, "low": 1}
         sorted_events = sorted(
             events,

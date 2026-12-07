@@ -91,6 +91,7 @@ class UniversalDialogResolver:
         "minimieren", "maximieren", "wiederherstellen", "schließen", "schliessen",
         "system",
     }
+    _STALE_LOG_TITLE_KEYWORDS = ("spice output log", "spice error log")
 
     def __init__(self, controller: Optional[DesktopController] = None):
         ensure_interactive_desktop()
@@ -210,6 +211,45 @@ class UniversalDialogResolver:
                 except Exception:
                     pass
 
+    def dismiss_stale_log_windows(self, target_pid: int) -> int:
+        """
+        Closes leftover LTspice log windows (e.g. 'SPICE Output Log' or 'SPICE Error Log')
+        belonging to `target_pid` so they cannot intercept focus on subsequent recipes.
+        """
+        if not target_pid or target_pid <= 0:
+            return 0
+        closed = 0
+        try:
+            WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+            def _enum_cb(hwnd: int, lparam: Any) -> bool:
+                nonlocal closed
+                try:
+                    if not user32.IsWindowVisible(hwnd):
+                        return True
+                    win_pid = wintypes.DWORD()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+                    if win_pid.value != target_pid:
+                        return True
+                    t_len = user32.GetWindowTextLengthW(hwnd)
+                    if t_len <= 0:
+                        return True
+                    t_buf = ctypes.create_unicode_buffer(t_len + 1)
+                    user32.GetWindowTextW(hwnd, t_buf, t_len + 1)
+                    title_low = t_buf.value.strip().lower()
+                    if any(kw in title_low for kw in self._STALE_LOG_TITLE_KEYWORDS):
+                        logger.info("Closing stale log window '%s' (HWND: %d)", t_buf.value, hwnd)
+                        win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+                        closed += 1
+                except Exception:
+                    pass
+                return True
+
+            user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+        except Exception as e:
+            logger.debug("Stale log window scan skipped: %s", e)
+        return closed
+
     def detect_modal_dialog(self, target_pid: Optional[int] = None) -> Optional[DialogInfo]:
         """
         Inspects the active desktop to find if a modal dialog is currently active.
@@ -251,8 +291,9 @@ class UniversalDialogResolver:
 
         is_dialog_class = (class_name == "#32770")
         is_small_popup = (80 < w < 650 and 50 < h < 450)
+        is_stale_log = any(kw in title.lower() for kw in self._STALE_LOG_TITLE_KEYWORDS)
 
-        if not (is_dialog_class or is_small_popup):
+        if not (is_dialog_class or is_small_popup or is_stale_log):
             return self._detect_uia_content_dialog(fg_hwnd, title, class_name, pid.value)
 
         # Enumerate Win32 child controls to extract labels and buttons

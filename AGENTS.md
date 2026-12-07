@@ -20,7 +20,7 @@ All commands assume Windows 10/11 with Python 3.10+ and Per-Monitor v2 DPI aware
 # 0. One-time setup (install dependencies in editable mode)
 py -3 -m pip install -e .
 
-# 1. Run unit test suite (fast verification, 108 tests, ~5s)
+# 1. Run unit test suite (fast verification, 133 tests, ~6.7s)
 py -3 -m pytest
 
 # 2. Inspect active foreground window (Tier 1 UIA, <35ms)
@@ -114,7 +114,7 @@ It communicates over **stdio JSON-RPC 2.0** with strict stream isolation:
 | `app_execute_recipe`| Executes multi-step App-AST macro with HWND pinning, focus protection, dual verification, and optional GIF recording. | `app` (string), `recipe` (string), `params` (object), `record` (optional bool) |
 | `app_record_struggle`| Logs operational quirks, state mismatches, or UI failures into persistent ledger. | `app`, `action`, `symptom`, `resolution`, `refinement`, `category`, `severity` |
 | `app_design_circuit` | Synthesizes DRC-verified LTspice schematics (`.asc`) with parameter normalization. | `circuit_type`, `params`, `output_path` |
-| `app_lint_circuit` | Validates `.asc` schematics for floating pins, collisions, and cleanliness score. | `path` |
+| `app_lint_circuit` | Validates `.asc` schematics (and referenced local `.asy` hierarchies) for floating pins, collisions, port parity, undriven rails, shorted passives, `.meas` warnings, and cleanliness score. | `path` |
 | `policy_execute` | Executes declarative Behavior Tree policy graphs with dynamic fallback re-weighting. | `policy_id`, `params` |
 
 ---
@@ -147,6 +147,14 @@ Native desktop software (LTspice, Word, CAD) **does NOT automatically reload mod
 `core/safety.py` tracks the process tree of the agent and terminal shell.
 - Any attempt to send `Alt+F4`, close, or terminate the host terminal PID is classified as `CRITICAL_BLOCKED` and rejected.
 
+### Rule 6: Verify Electrical Specs in `.log` (Never Trust DRC Alone)
+- Geometric DRC (`100/100`, `is_clean: true`) only proves pin-to-wire connectivity and absence of overlaps—not that a circuit implements the requested topology or specs.
+- Always inspect the simulated LTspice `.log` `.meas` outputs (e.g., `fc`, `ENOB_BITS`, `notch_depth_db`, `Vctrl_lock`) to confirm real electrical behavior.
+
+### Rule 7: Model Tier Selection & Locked-Desktop Fail-Fast
+- **Subagent model routing**: Use `flash` (fast ~6s cold-start, strong MCP adherence) for standard recipe runs and straightforward hierarchical scaling; escalate to `pro` for novel SPICE `.meas` debugging or unplanned GUI popup recovery. Avoid `flash_lite` for autonomous EDA/GUI tasks (prone to ignoring MCP and bypassing specs).
+- **Locked desktop (`LogonUI`)**: If `desktop_inspect` reports no active foreground window (`FG_HWND=0`), `desktop_escalate` fails with `DESKTOP_LOCKED`/`BitBlt: Access is denied`, or `app_execute_recipe` returns `DESKTOP_LOCKED`, stop immediately and report to the user—never attempt to bypass the lock screen or fall back to headless `-b`.
+
 ---
 
 ## 4. App-AST Profile Reference
@@ -167,6 +175,10 @@ Profiles are stored as JSON in [`knowledge/apps/`](knowledge/apps/).
 - **Known Quirks**:
   - `os.startfile` does not load into active running instance; must use `open_schematic` recipe.
   - Avoid LTspice batch mode (`-b`) without GUI context; it may hang indefinitely.
+  - **`.meas` syntax**: Never nest `min(...)`/`max(...)` inside `.meas ... WHEN ...` (triggers a blocking LTspice syntax-error dialog).
+  - **`.meas AC PARAM` formatting**: Add `.options meascplxfmt=cartesian` when computing linear/dB `.meas AC PARAM` expressions (`20*log10(...)`, `sqrt(...)`), otherwise LTspice formats outputs in Bode dB.
+  - **`.plt` files**: `[Transient Analysis]` multi-pane `.plt` files render reliably; for `[AC Analysis]`, omit custom `.plt` overrides and use `plot_trace` so LTspice auto-ranges log Bode axes cleanly.
+  - **Stale `SPICE Output Log` popups**: Leftover `SPICE Output Log` / `SPICE Error Log` windows can intercept focus; `UniversalDialogResolver.dismiss_stale_log_windows()` auto-closes them, or close via `desktop_inspect` / `desktop_step` if encountered manually.
 
 ### Microsoft Word (`winword`)
 - **Executable**: `winword.exe`

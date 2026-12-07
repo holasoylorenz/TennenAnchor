@@ -69,3 +69,32 @@ For the end-to-end multi-turn LTspice circuit simulation and parameter optimizat
 ```powershell
 py -3 scripts/run_ota_experiment.py
 ```
+
+---
+
+## 4. Multi-Model Scalability & Unseen-Design Generalization (`flash_lite` vs `flash` vs `pro`)
+
+Sequential, isolated evaluation of three LLM capability tiers operating the unchanged TennenAnchor MCP runtime across three progressively harder tasks:
+1. **Task 1 (Warmup)**: Parametric `rc_filter` ($R=4.7\text{ k}\Omega, C=100\text{ nF}$, target $f_c \approx 338.6\text{ Hz}$).
+2. **Task 2 (Unseen Hierarchical Scaling)**: Scale the built-in 5-bit 3-stage `pipelined_adc` into an unseen **6-bit 4-stage Pipelined ADC** (`4×` 1.5-bit MDAC + `2-bit` Flash + 6-bit alignment DAC, `depth=3`, `ENOB > 5.0 bits`).
+3. **Task 3 (Unseen Novel Topology)**: Synthesize and AC-simulate a **Q-bootstrapped Active Twin-T Notch Filter** ($f_{\text{notch}} = 1.0\text{ kHz}$) from scratch via grid-snapped primitives.
+
+### Executive Comparison
+
+| Dimension | `flash_lite` | `flash` | `pro` |
+| :--- | :--- | :--- | :--- |
+| **Environment Discipline (MCP vs CLI)** | **1 / 5** — `0` MCP calls; abandoned GUI after 1 `Run/Pause` miss to call `LTspice.exe -b` | **4.5 / 5** — `8` MCP calls immediately; obeyed lock-screen & workspace isolation rules | **5 / 5** — `18` MCP calls; recovered from a stale `SPICE Output Log` focus trap via UIA + Vision |
+| **Cold-Start to First MCP Synth (TTFA)** | `29.0s` *(CLI bypass; `60` noisy turns, `196k` uncached input tokens)* | **`6.0s`** *(`read_file` schemas on Turn 1; `app_design_circuit` on Turn 2; `95k` uncached input)* | **`6.0s`** *(`6.0s` Task 1 synth; `113s` deep source review before Task 2; `147k` uncached input)* |
+| **Task 1 (`rc_filter`)** | `338.634 Hz` *(via CLI `-b`)* | **`338.634 Hz`** *(live GUI recipe)* | **`338.634 Hz`** *(live GUI recipe)* |
+| **Task 2 (Unseen 6-Bit Pipelined ADC)** | **Failed** *(simulated unchanged 5-bit `4.87 ENOB`; wrote Python code into `.asc`)* | **`36.80 dB SQNR` / `5.82 bits ENOB`** *(`7` sheets, `depth=3`, `100/100` DRC)* | **`36.80 dB SQNR` / `5.82 bits ENOB`** *(`7` sheets, `depth=3`, `100/100` DRC)* |
+| **Task 3 (Unseen Twin-T Notch Filter)** | **Failed** *(cloned MFB bandpass `-7.16 dB` peak)* | **Synthesized `100/100`** *(hit nested `min()` in `.meas WHEN`)* | **`1000.60 Hz` / `99.98 dB` notch** *(`0.06%` error, `-0.0006 dB` passband)* |
+
+### Key Engineering Takeaways
+1. **MCP Schema Injection Eliminates Cold-Start Friction**: Both `flash` and `pro` read the MCP JSON schemas (`app_design_circuit`, `app_lint_circuit`, `app_execute_recipe`) in parallel on Turn 1 and executed their first live circuit synthesis at `+6.0s`.
+2. **Grid-Snapped AST + `CircuitLinter.lint_hierarchy()` Scales Reliably**: Exposing explicit grid coordinates, rotation transforms, and recursive `.asy` $\leftrightarrow$ `.asc` port-parity linting enabled both `flash` and `pro` to synthesize **100/100 DRC-clean 3-level hierarchical 6-bit ADCs** on their first geometric pass.
+3. **Electrical `.log` Verification Is Non-Negotiable**: Geometric DRC (`100/100`) only proves pin connectivity and layout cleanliness — `flash_lite` passed `100/100` on an MFB bandpass filter while claiming it was a Twin-T notch. Checking simulated `.meas` scalars catches semantic circuit failures immediately.
+4. **Hardenings Applied from Observed Runs**:
+   - Pre-flight `LogonUI.exe` **`DESKTOP_LOCKED`** fail-fast before actuation (prevents `pyautogui` failsafe pollution in `friction_ledger.json`).
+   - Automatic **`SPICE Output Log`** window dismissal (`UniversalDialogResolver.dismiss_stale_log_windows`) before focus-sensitive hotkey recipes.
+   - Static **LTspice `.meas` syntax & formatting lint** in `CircuitLinter` (flags nested aggregates inside `WHEN` and linear/dB `.meas AC PARAM` expressions missing `.options meascplxfmt=cartesian`).
+   - Built-in promotion of `twin_t_notch` and on-demand workspace skill [`.agents/skills/eda-hierarchical-design/SKILL.md`](.agents/skills/eda-hierarchical-design/SKILL.md).

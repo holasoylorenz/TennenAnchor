@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "description": "Empirical topological metadata ledger of verified clean LTspice schematics.",
-  "verified_schematics_count": 41,
+  "verified_schematics_count": 42,
   "design_rules": {
     "grid_alignment_px": 16,
     "min_horizontal_column_pitch_px": 128,
@@ -482,6 +482,17 @@
       "flags_count": 4,
       "total_pins": 6,
       "directives_count": 3,
+      "is_clean": true
+    },
+    {
+      "name": "twin_t_notch",
+      "relative_path": "outputs/twin_t_notch.asc",
+      "quality_score": 100,
+      "components_count": 13,
+      "wires_count": 37,
+      "flags_count": 19,
+      "total_pins": 32,
+      "directives_count": 15,
       "is_clean": true
     },
     {

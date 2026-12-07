@@ -879,6 +879,127 @@ def build_wien_bridge_oscillator_schematic(
     return sch
 
 
+def build_twin_t_notch_schematic(
+    f_notch_khz: float = 1.0,
+    c_nf: float = 10.0,
+    q: float = 2.5,
+) -> LTspiceSchematic:
+    """
+    Synthesizes an active bootstrapped Twin-T Notch Filter using UniversalOpAmp2
+    and explicit +/-15V DC supplies (k = 1 - 1/(4*Q)).
+    """
+    sch = LTspiceSchematic(sheet_width=1240, sheet_height=820, grid_size=16)
+
+    f_notch_hz = max(10.0, float(f_notch_khz) * 1e3)
+    c_val = max(1e-12, float(c_nf) * 1e-9)
+    q_val = max(0.3, float(q))
+    r_ohm = 1.0 / (2.0 * math.pi * f_notch_hz * c_val)
+    r3_ohm = r_ohm / 2.0
+
+    r_str = _fmt_eng(r_ohm)
+    r3_str = _fmt_eng(r3_ohm)
+    c_str = f"{c_nf:g}n"
+    c3_str = f"{2.0 * c_nf:g}n"
+
+    k_boot = max(0.0, min(0.98, 1.0 - 1.0 / (4.0 * q_val)))
+    ra_k = 1.0
+    rb_k = ra_k * k_boot / max(1e-6, 1.0 - k_boot)
+
+    # 1. Input AC Source Vin at (80, 208 R0): + at (80, 224), - at (80, 304)
+    sch.add_symbol("voltage", 80, 208, "R0", inst_name="Vin", value="0", value2="AC 1")
+    sch.add_flag(80, 224, "VIN")
+    sch.add_wire(80, 224, 160, 224)
+    sch.add_wire(80, 304, 80, 336)
+    sch.add_flag(80, 336, "0")
+    sch.add_wire(160, 144, 160, 288)
+
+    # 2. Upper T (Low-Pass T: R1, R2 along Y=144, shunt C3=2C up to V_BOOT)
+    sch.add_wire(160, 144, 176, 144)
+    sch.add_symbol("res", 272, 128, "R90", inst_name="R1", value=r_str,
+                   windows=["0 0 56 VBottom 2", "3 32 56 VTop 2"])
+    sch.add_wire(256, 144, 336, 144)
+    sch.add_flag(304, 144, "VT_TOP")
+    sch.add_symbol("res", 432, 128, "R90", inst_name="R2", value=r_str,
+                   windows=["0 0 56 VBottom 2", "3 32 56 VTop 2"])
+    sch.add_wire(416, 144, 464, 144)
+    sch.add_wire(304, 144, 304, 112)
+    sch.add_symbol("cap", 288, 48, "R0", inst_name="C3", value=c3_str)
+    sch.add_wire(304, 48, 304, 32)
+    sch.add_flag(304, 32, "V_BOOT")
+
+    # 3. Lower T (High-Pass T: C1, C2 along Y=288, shunt R3=R/2 down to V_BOOT)
+    sch.add_wire(160, 288, 192, 288)
+    sch.add_symbol("cap", 192, 304, "R270", inst_name="C1", value=c_str)
+    sch.add_wire(256, 288, 352, 288)
+    sch.add_flag(304, 288, "VT_BOT")
+    sch.add_symbol("cap", 352, 304, "R270", inst_name="C2", value=c_str)
+    sch.add_wire(416, 288, 464, 288)
+    sch.add_wire(304, 288, 304, 320)
+    sch.add_symbol("res", 288, 304, "R0", inst_name="R3", value=r3_str)
+    sch.add_wire(304, 400, 304, 432)
+    sch.add_flag(304, 432, "V_BOOT")
+
+    # 4. Twin-T Summing Bus -> U1 In+
+    sch.add_wire(464, 144, 464, 288)
+    sch.add_wire(464, 256, 576, 256)
+    sch.add_flag(512, 256, "V_PLUS")
+
+    # 5. Op-Amp U1 (Unity-Gain Output Buffer)
+    sch.add_symbol("OpAmps\\UniversalOpAmp2", 608, 240, "R0", inst_name="U1")
+    sch.add_wire(608, 208, 608, 176)
+    sch.add_flag(608, 176, "+15V")
+    sch.add_wire(608, 272, 608, 304)
+    sch.add_flag(608, 304, "-15V")
+    sch.add_wire_path([(576, 224), (544, 224), (544, 128), (688, 128), (688, 240)])
+    sch.add_wire(640, 240, 768, 240)
+    sch.add_flag(736, 240, "VOUT")
+
+    # 6. Q-Bootstrapping Feedback Divider (Ra, Rb) + Buffer U2
+    sch.add_wire(768, 240, 768, 288)
+    sch.add_symbol("res", 752, 272, "R0", inst_name="Ra", value=f"{ra_k:g}k")
+    sch.add_wire(768, 368, 768, 400)
+    sch.add_flag(768, 384, "V_DIV")
+    sch.add_symbol("res", 752, 384, "R0", inst_name="Rb", value=f"{rb_k:g}k")
+    sch.add_wire(768, 480, 768, 512)
+    sch.add_flag(768, 512, "0")
+
+    sch.add_symbol("OpAmps\\UniversalOpAmp2", 896, 368, "R0", inst_name="U2")
+    sch.add_wire(768, 384, 864, 384)
+    sch.add_wire(896, 336, 896, 304)
+    sch.add_flag(896, 304, "+15V")
+    sch.add_wire(896, 400, 896, 432)
+    sch.add_flag(896, 432, "-15V")
+    sch.add_wire_path([(864, 352), (832, 352), (832, 272), (960, 272), (960, 368)])
+    sch.add_wire(928, 368, 992, 368)
+    sch.add_flag(992, 368, "V_BOOT")
+
+    # 7. Explicit +/-15V DC Supply Sources
+    _add_dual_rails(sch, x_pos=960, y_top=80, rail_v=15.0)
+
+    # 8. Directives & .meas Measurements
+    f_start = max(1.0, f_notch_hz / 100.0)
+    f_stop = f_notch_hz * 100.0
+    directives = [
+        f";Active Bootstrapped Twin-T Notch Filter (f_notch = {f_notch_khz:.2f} kHz, Q = {q_val:.2f}, R = {r_str}, C = {c_str})",
+        ".options meascplxfmt=cartesian",
+        f".ac dec 50 {f_start:g} {f_stop:g}",
+        f".meas AC gain_lf FIND mag(V(VOUT)/V(VIN)) AT {f_start:g}",
+        f".meas AC gain_hf FIND mag(V(VOUT)/V(VIN)) AT {f_stop:g}",
+        ".meas AC passband_gain_db PARAM 20*log10(gain_lf)",
+        f".meas AC gain_notch FIND mag(V(VOUT)/V(VIN)) AT {f_notch_hz:g}",
+        ".meas AC atten_notch_db PARAM 20*log10(gain_lf/gain_notch)",
+        ".meas AC notch_min MIN mag(V(VOUT)/V(VIN))",
+        ".meas AC notch_depth_db PARAM 20*log10(gain_lf/notch_min)",
+        ".meas AC f_3db_low WHEN mag(V(VOUT)/V(VIN))=0.707107*gain_lf FALL=1",
+        ".meas AC f_3db_high WHEN mag(V(VOUT)/V(VIN))=0.707107*gain_lf RISE=1",
+        ".meas AC f_notch_hz PARAM sqrt(f_3db_low*f_3db_high)",
+        ".meas AC bw_3db_hz PARAM f_3db_high-f_3db_low",
+        ".meas AC q_eff PARAM f_notch_hz/bw_3db_hz",
+    ]
+    sch.add_directive_block(start_x=80, start_y=480, lines=directives, line_height=28)
+    return sch
+
+
 def build_voltage_reference_schematic(
     vin_v: float = 12.0,
     vref_v: float = 5.1,
@@ -1091,6 +1212,8 @@ _PARAM_ALIASES: Dict[str, Dict[str, str]] = {
     "bjt_amplifier": {"vcc": "vcc_v", "rc_kohm": "r_c_kohm", "re_ohm": "r_e_ohm"},
     "wien_bridge_oscillator": {"fc_khz": "f0_khz", "freq_khz": "f0_khz"},
     "wien_oscillator": {"fc_khz": "f0_khz", "freq_khz": "f0_khz"},
+    "twin_t_notch": {"fc_khz": "f_notch_khz", "f0_khz": "f_notch_khz", "q_factor": "q"},
+    "notch_filter": {"fc_khz": "f_notch_khz", "f0_khz": "f_notch_khz", "q_factor": "q"},
     "pll_synthesizer": {"fref_khz": "f_ref_khz", "n": "div_n", "bw_khz": "f_bw_khz"},
     "pll": {"fref_khz": "f_ref_khz", "n": "div_n", "bw_khz": "f_bw_khz"},
     "instrumentation_afe": {"ina_gain": "gain", "f_c_khz": "fc_khz", "v_cm": "vcm_v"},
@@ -1114,6 +1237,9 @@ def _normalize_builder_params(
         target_k = aliases.get(k, k)
         if circuit_type == "small_signal_ota" and k == "r_load_kohm":
             normalized["r2_ohm"] = float(v) * 1e3
+            continue
+        if circuit_type in ("twin_t_notch", "notch_filter") and k == "f_notch_hz":
+            normalized["f_notch_khz"] = float(v) / 1e3
             continue
         if target_k not in normalized:
             normalized[target_k] = v
@@ -1152,6 +1278,8 @@ def synthesize_circuit_topology(
         "bjt_audio_amp": build_bjt_amplifier_schematic,
         "wien_bridge_oscillator": build_wien_bridge_oscillator_schematic,
         "wien_oscillator": build_wien_bridge_oscillator_schematic,
+        "twin_t_notch": build_twin_t_notch_schematic,
+        "notch_filter": build_twin_t_notch_schematic,
     }
 
     if circuit_type in builders:

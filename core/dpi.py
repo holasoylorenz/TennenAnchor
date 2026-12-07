@@ -15,6 +15,26 @@ logger = logging.getLogger("desktop_harness.dpi")
 _DPI_INITIALIZED = False
 
 
+def is_desktop_locked() -> bool:
+    """
+    Returns True if the Windows lock screen (LogonUI.exe) is currently active,
+    allowing desktop automation tools to fail fast before GUI actuation or capture.
+    """
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["name"]):
+            try:
+                name = (proc.info.get("name") or "").strip().lower()
+                if name == "logonui.exe":
+                    return True
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+    except Exception:
+        return False
+    return False
+
+
 def ensure_interactive_desktop() -> bool:
     """
     Ensures the current thread is attached to the interactive user input desktop (Default).

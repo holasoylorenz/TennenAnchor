@@ -19,6 +19,7 @@ from core.dpi import (
     ensure_interactive_desktop,
     get_screen_metrics,
     init_dpi_awareness,
+    is_desktop_locked,
 )
 
 logger = logging.getLogger("desktop_harness.escalator")
@@ -67,6 +68,11 @@ class ScreenshotEscalator:
                 - scaled_size: (width, height) of the downscaled image
                 - normalized_supported: True (can use [0, 1000] coordinates)
         """
+        if is_desktop_locked():
+            return {
+                "status": "error",
+                "reason": "DESKTOP_LOCKED: Windows interactive desktop is locked (LogonUI.exe active).",
+            }
         ensure_interactive_desktop()
         try:
             import mss

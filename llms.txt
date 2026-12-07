@@ -1,23 +1,26 @@
 # TennenAnchor
 
-> Closed-loop, state-verified Windows Computer-Use Runtime & MCP Server for AI agents — from EDA and CAD to any desktop application. Combines lightweight Win32/UIA perception (<35ms), application state machines (App-AST), working buffer synchronization, and closed-loop verification.
+> Closed-loop, state-verified Windows Computer-Use Runtime & MCP Server for AI agents — built on 3-level hierarchical EDA and CAD, targeting any native Windows 10/11 application. Combines lightweight Win32/UIA perception (<35ms, ~73 tokens), application state machines (App-AST), declarative Behavior Tree policies, working buffer synchronization, static hierarchical + SPICE linting, and closed-loop verification.
 
 ## Core Capabilities
-- **Dual-Tier Perception**: Walks native Windows UI accessibility trees in <35ms (~70 tokens), with automatic 1280px Lanczos vision fallback for custom viewports and EDA canvases.
-- **App-AST Macro Recipes**: Converts 15-step UI navigation sequences (e.g. menus, dialogs, parameters) into atomic, HWND-pinned verified transactions, reducing context burn by 99.9%.
+- **Dual-Tier Perception**: Walks native Windows UI accessibility trees in <35ms (~73 tokens), with automatic 1280px Lanczos vision fallback (`desktop_escalate`) for custom viewports and EDA canvases.
+- **App-AST Macro Recipes & Behavior Tree Policies**: Converts 15-step UI navigation sequences into atomic, HWND-pinned verified transactions (`-99.9%` context burn) alongside dynamic `PolicyEngine` trees (`chrome_switch_tab`, `terminal_switch_tab`).
+- **3-Level Hierarchical EDA Synthesis & Linting**: Generates **14 DRC-verified topologies** (including 3-level `pipelined_adc`, `pll_synthesizer`, `instrumentation_afe`, plus `wien_bridge_oscillator`, `twin_t_notch`, and 2-level `hierarchical_filter`). `CircuitLinter` validates 8-way rotations, recursive `.asy`/`.asc` port parity (`lint_hierarchy()`), undriven rails, shorted passives, and static SPICE `.meas` syntax traps.
 - **Working Buffer Synchronization**: Prevents stale in-memory tab executions by hashing on-disk files and enforcing tab-discard reload policies (`Ctrl+W` -> `Ctrl+O`).
-- **Closed-Loop Dual Verification**: Channel A verifies UI state transitions; Channel B parses simulation/output logs (`.log`, `.raw`, `.csv`) against real numerical constraints.
-- **Process Safety Guard**: Prevents host terminal termination (`Alt+F4` or close events) by tracking parent-child process trees.
-- **Self-Healing Friction Ledger**: Logs UI quirks and state discrepancies to `knowledge/friction_ledger.json` for automatic retry and heuristic selection.
-- **Universal Application Support**: Fully application-agnostic core; pluggable JSON state trees in `knowledge/apps/<app>.json` supercharge any tool in 60 seconds.
+- **Closed-Loop Dual Verification**: Channel A verifies UI state transitions; Channel B parses LTspice `.log` `.meas` outputs (`ENOB_BITS`, `SQNR_DB`, `f_vco_meas`, `notch_depth_db`, `fc`) against real electrical targets.
+- **Runtime Safety & Dialog Guardrails**: `DESKTOP_LOCKED` pre-flight check (`LogonUI.exe`), host terminal process guard (`Alt+F4` blocked), automatic stale `SPICE Output Log` dismissal (`UniversalDialogResolver`), and persistent `knowledge/friction_ledger.json`.
+- **Workspace Skills**: On-demand EDA scaling playbook at `.agents/skills/eda-hierarchical-design/SKILL.md` for unseen topologies (e.g. 6-bit Pipelined ADC).
 
 ## Quickstart
 ```powershell
 # Install TennenAnchor in editable mode
 py -3 -m pip install -e .
 
-# Developer mode with visual recording tools
+# Developer mode with pytest + live GIF/PNG recording tools
 py -3 -m pip install -e .[dev,recording]
+
+# Run test suite (133 tests)
+py -3 -m pytest -v
 
 # Inspect foreground window (<35ms)
 py -3 harness.py inspect
@@ -26,26 +29,27 @@ py -3 harness.py inspect
 py -3 harness.py ast --app ltspice
 
 # Execute an App-AST verified recipe
-py -3 harness.py recipe ltspice open_schematic --params path=outputs/miller_ota.asc
+py -3 harness.py recipe ltspice open_schematic --params path=outputs/twin_t_notch.asc
 py -3 harness.py recipe ltspice run_simulation
 ```
 
 ## MCP Tools (Stdio JSON-RPC 2.0)
-- `desktop_inspect(query, mode)`: Tier 1 UIA crawl returning control labels and IDs (#ID).
+- `desktop_inspect(query, mode)`: Tier 1 UIA crawl returning filtered controls (#ID, Type, Label, Coords).
 - `desktop_escalate(target)`: Tier 2 Lanczos 1280px visual capture for non-standard canvases.
-- `desktop_act(action, element_id, coordinates, text, keys, key)`: Unified Win32 mouse/keyboard actuation.
-- `desktop_step(...)`: Combined actuation + 250ms settle + perception in a single turn.
-- `app_query(app)`: Introspects registered application profiles, states, and verified recipes.
-- `app_execute_recipe(app, recipe, params)`: Pinned HWND atomic transaction execution.
-- `app_record_struggle(...)`: Writes operational quirks to persistent friction ledger.
-- `app_design_circuit(circuit_type, params, output_path)`: Synthesizes DRC-verified LTspice `.asc` schematics.
-- `app_lint_circuit(path)`: Validates `.asc` schematics for floating pins and symbol collisions.
-- `policy_execute(policy_id, params)`: Executes declarative Behavior Tree desktop policies.
+- `desktop_act(action, element_id, coordinates, text, keys, key)`: Unified Win32 mouse/keyboard actuation (supports normalized `[0,1000]`, image pixel, and physical coordinates).
+- `desktop_step(...)`: Combined actuation + 250ms settle + UIA inspection in a single turn.
+- `app_query(app)`: Introspects registered application profiles, states, verified recipes, and top friction ledger entries.
+- `app_execute_recipe(app, recipe, params, record)`: Pinned HWND atomic transaction execution with dual-channel verification.
+- `app_record_struggle(...)`: Writes operational quirks to persistent friction ledger (`knowledge/friction_ledger.json`).
+- `app_design_circuit(circuit_type, params, output_path)`: Synthesizes any of **14 DRC-verified LTspice topologies** (flat, 2-level, or 3-level hierarchy).
+- `app_lint_circuit(path)`: Runs static DRC + recursive `lint_hierarchy()` `.asy`/`.asc` port parity, undriven rail / shorted passive checks, and LTspice `.meas` syntax/formatting lint.
+- `policy_execute(policy_id, params)`: Executes declarative Behavior Tree desktop policies with fallback re-weighting.
 
 ## Key Files & References
-- `AGENTS.md`: Operational runtime guide, focus invariants, and CLI-to-MCP translations for AI agents.
-- `mcp_server.py`: Stdio JSON-RPC 2.0 MCP server entry point.
-- `harness.py`: Interactive CLI broker for testing and automation (`tennenanchor` entry point).
-- `core/circuit_builder.py`: Human-grade schematic layout engine for analog IC synthesis in LTspice.
-- `BENCHMARK.md`: Empirical latency and token accounting benchmarks (N=25).
+- `AGENTS.md`: Operational rules, CLI-to-MCP mappings, model-tier guidance, and LTspice 26 quirks.
+- `.agents/skills/eda-hierarchical-design/SKILL.md`: Custom flat and multi-level hierarchical schematic blueprint.
+- `mcp_server.py`: Stdio JSON-RPC 2.0 MCP server entry point (`UTF-8` stdio, structured `isError`).
+- `harness.py`: Interactive CLI broker (`tennenanchor` / `desktop-harness`).
+- `core/circuit_builder.py`, `core/hierarchical_circuits.py`, `core/pipelined_adc_builder.py`, `core/circuit_linter.py`: Parametric hierarchical EDA generators and static linter.
+- `BENCHMARK.md`: Perception latency benchmarks (`N=25`) and `flash_lite` vs `flash` vs `pro` generalization results.
 - `WALKTHROUGH.md`: Turn-by-turn trace of autonomous analog circuit optimization.

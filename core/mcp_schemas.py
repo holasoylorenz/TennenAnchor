@@ -241,7 +241,7 @@ TOOLS: List[Dict[str, Any]] = [
             "Synthesizes an LTspice schematic (.asc) with DRC-verified orthogonal layout, "
             "planar feedback routing, and simulation directives. "
             "Supports 'bandpass_filter', 'sallen_key_hpf', 'rc_filter', 'buck_boost', 'cmos_ota', 'small_signal_ota', "
-            "'voltage_reference', 'bjt_amplifier', 'wien_bridge_oscillator', 'hierarchical_filter', "
+            "'voltage_reference', 'bjt_amplifier', 'wien_bridge_oscillator', 'twin_t_notch', 'hierarchical_filter', "
             "'pll_synthesizer' (3-level hierarchical Type-II PLL), 'instrumentation_afe' "
             "(3-level hierarchical 3-op-amp INA + Butterworth AAF), and 'pipelined_adc' "
             "(3-level hierarchical 5-bit 3x 1.5-bit/stage + 2-bit flash pipelined ADC)."
@@ -261,6 +261,7 @@ TOOLS: List[Dict[str, Any]] = [
                         "voltage_reference",
                         "bjt_amplifier",
                         "wien_bridge_oscillator",
+                        "twin_t_notch",
                         "hierarchical_filter",
                         "pll_synthesizer",
                         "instrumentation_afe",

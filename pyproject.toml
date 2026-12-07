@@ -56,10 +56,10 @@ recording = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/holasoylorenz/tennenanchor"
-Documentation = "https://github.com/holasoylorenz/tennenanchor#readme"
-Repository = "https://github.com/holasoylorenz/tennenanchor.git"
-Issues = "https://github.com/holasoylorenz/tennenanchor/issues"
+Homepage = "https://github.com/holasoylorenz/TennenAnchor"
+Documentation = "https://github.com/holasoylorenz/TennenAnchor#readme"
+Repository = "https://github.com/holasoylorenz/TennenAnchor.git"
+Issues = "https://github.com/holasoylorenz/TennenAnchor/issues"
 
 [project.scripts]
 tennenanchor = "harness:main"

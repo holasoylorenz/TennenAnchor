@@ -18,6 +18,7 @@ from typing import Any, Dict, Optional
 from actuation.controller import DesktopController
 from core.app_ast import AppProfile, AppRecipe, ProfileRegistry, RecipeStep
 from core.buffer_sync import BufferSyncManager
+from core.dpi import is_desktop_locked
 from core.dual_observer import DualChannelObserver
 from core.interruption_handler import UniversalDialogResolver
 from core.lifecycle import AppLifecycleBroker
@@ -84,6 +85,13 @@ class PlaybookRunner:
             user32.GetWindowThreadProcessId(pinned_hwnd, ctypes.byref(pid))
             if pid.value <= 0:
                 return False
+
+            dismiss_logs = getattr(self.dialog_resolver, "dismiss_stale_log_windows", None)
+            if callable(dismiss_logs):
+                closed_logs = dismiss_logs(pid.value)
+                if closed_logs:
+                    time.sleep(0.25)
+                    self.controller.force_focus_window(pinned_hwnd)
 
             dialog = self.dialog_resolver.detect_modal_dialog(target_pid=pid.value)
             if not dialog:
@@ -187,6 +195,15 @@ class PlaybookRunner:
                 "status": "error",
                 "error": f"Recipe '{recipe_id}' not found in profile '{profile.app_id}'.",
                 "available_recipes": list(profile.recipes.keys()),
+            }
+
+        if is_desktop_locked():
+            return {
+                "status": "error",
+                "recipe": recipe_id,
+                "steps_completed": 0,
+                "total_steps": len(recipe.steps),
+                "error": "DESKTOP_LOCKED: Windows interactive desktop is locked (LogonUI.exe active). Unlock the desktop before running GUI recipes.",
             }
 
         t0 = time.perf_counter()

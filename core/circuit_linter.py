@@ -321,8 +321,9 @@ class CircuitLinter:
                         "bbox2": (s2["bbox"].x1, s2["bbox"].y1, s2["bbox"].x2, s2["bbox"].y2),
                     })
 
-        # 3. Electrical Warnings (undriven supply rails, wire shorting 2-pin passives)
+        # 3. Electrical Warnings (undriven supply rails, wire shorting 2-pin passives, SPICE .meas pitfalls)
         warnings = self._detect_undriven_supply_warnings(symbols, wires, flags, directives)
+        warnings.extend(self._detect_spice_directive_warnings(directives))
         for sym in symbols:
             base = sym["name"].lower().replace(".asy", "").split("\\")[-1]
             if base in ("res", "cap", "polcap", "ind", "inductor", "diode", "schottky", "zener") and len(sym["pins"]) == 2:
@@ -442,6 +443,31 @@ class CircuitLinter:
                 warnings.append(
                     f"Potentially undriven supply rail '{fname}' (no voltage source connected)."
                 )
+        return warnings
+
+    @staticmethod
+    def _detect_spice_directive_warnings(directives: List[str]) -> List[str]:
+        """Detects common SPICE .meas syntax and Bode formatting pitfalls before LTspice execution."""
+        import re
+
+        warnings: List[str] = []
+        has_cartesian = any(re.search(r"meascplxfmt\s*=\s*cartesian", d, re.IGNORECASE) for d in directives)
+        nested_when_re = re.compile(r"\.meas\b.*\bwhen\b.*\b(?:min|max|avg|rms|pp)\s*\(", re.IGNORECASE)
+        ac_param_re = re.compile(r"\.meas\s+ac\b.*\bparam\b.*\b(?:log10|sqrt)\s*\(", re.IGNORECASE)
+
+        warned_nested = False
+        warned_cartesian = False
+        for d in directives:
+            if not warned_nested and nested_when_re.search(d):
+                warnings.append(
+                    "Invalid SPICE .meas syntax: nested aggregate (min/max/avg/rms/pp) inside WHEN clause triggers LTspice syntax error."
+                )
+                warned_nested = True
+            if not has_cartesian and not warned_cartesian and ac_param_re.search(d):
+                warnings.append(
+                    "SPICE .meas AC PARAM uses log10/sqrt without '.options meascplxfmt=cartesian' (LTspice defaults to Bode dB formatting)."
+                )
+                warned_cartesian = True
         return warnings
 
     def lint_hierarchy(self, top_asc_path: Union[Path, str]) -> Dict[str, Any]:

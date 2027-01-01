@@ -7,7 +7,7 @@ name = "tennenanchor"
 version = "1.2.0"
 description = "Closed-loop, state-verified Windows Computer-Use Runtime & MCP Server for AI agents — from EDA and CAD to any desktop application."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
 authors = [
     { name = "Lorenz Lindbichler", email = "holasoylorenz@users.noreply.github.com" }
 ]
@@ -45,15 +45,13 @@ dependencies = [
     "psutil>=5.9.0",
     "pywin32>=306",
     "pillow>=10.0.0",
+    "mss>=9.0.1",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
     "build>=1.0.0",
-]
-recording = [
-    "mss>=9.0.1",
 ]
 
 [project.urls]

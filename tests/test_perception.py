@@ -2,8 +2,8 @@
 
 import os
 import pytest
-from perception.edge_parser import EdgeUIAParser
-from perception.screenshot_escalator import ScreenshotEscalator
+from tennenanchor.perception.edge_parser import EdgeUIAParser
+from tennenanchor.perception.screenshot_escalator import ScreenshotEscalator
 
 
 def test_edge_parser_formatting():
@@ -58,7 +58,7 @@ def test_screenshot_escalator_capture():
 def test_screenshot_cleanup():
     """Verifies that cleanup_old_screenshots correctly prunes files above threshold."""
     import time
-    from perception.screenshot_escalator import OUTPUT_DIR
+    from tennenanchor.perception.screenshot_escalator import OUTPUT_DIR
 
     ScreenshotEscalator.cleanup_old_screenshots(max_keep=0)
     for i in range(7):

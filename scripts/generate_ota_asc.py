@@ -13,7 +13,7 @@ HARNESS_ROOT = Path(__file__).resolve().parent.parent
 if str(HARNESS_ROOT) not in sys.path:
     sys.path.insert(0, str(HARNESS_ROOT))
 
-from core.circuit_builder import (
+from tennenanchor.core.circuit_builder import (
     build_cmos_miller_ota_schematic,
     build_small_signal_miller_schematic,
     LTspiceSchematic,

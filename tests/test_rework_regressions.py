@@ -17,23 +17,23 @@ from unittest.mock import MagicMock, patch
 from PIL import Image
 import pytest
 
-from actuation.controller import DesktopController
-from agent.openrouter_client import OpenRouterClient, parse_llm_json
-from agent.orchestrator import MethodOrchestrator
-from core.app_ast import AppPredicate, AppProfile, AppRecipe, AppState, RecipeStep
-from core.circuit_builder import synthesize_circuit_topology
-from core.circuit_linter import CircuitLinter
-from core.dpi import clamp_rect_to_screen
-from core.interruption_handler import DialogButton, DialogInfo, UniversalDialogResolver
-from core.lifecycle import AppLifecycleBroker
-from core.playbook_runner import PlaybookRunner
-from core.recorder import WindowScopedRecorder
-from core.safety import validate_target_action
-from core.struggle_tracker import StruggleTracker
-from eda.layout_solver import CircuitGraph, EmergentLayoutSolver
-import mcp_server
-from perception.edge_parser import EdgeUIAParser
-from policies.nodes import ActionNode, ConditionNode, ExecutionContext, NodeStatus, safe_eval_expression
+from tennenanchor.actuation.controller import DesktopController
+from tennenanchor.agent.openrouter_client import OpenRouterClient, parse_llm_json
+from tennenanchor.agent.orchestrator import MethodOrchestrator
+from tennenanchor.core.app_ast import AppPredicate, AppProfile, AppRecipe, AppState, RecipeStep
+from tennenanchor.core.circuit_builder import synthesize_circuit_topology
+from tennenanchor.core.circuit_linter import CircuitLinter
+from tennenanchor.core.dpi import clamp_rect_to_screen
+from tennenanchor.core.interruption_handler import DialogButton, DialogInfo, UniversalDialogResolver
+from tennenanchor.core.lifecycle import AppLifecycleBroker
+from tennenanchor.core.playbook_runner import PlaybookRunner
+from tennenanchor.core.recorder import WindowScopedRecorder
+from tennenanchor.core.safety import validate_target_action
+from tennenanchor.core.struggle_tracker import StruggleTracker
+from tennenanchor.eda.layout_solver import CircuitGraph, EmergentLayoutSolver
+import tennenanchor.mcp_server as mcp_server
+from tennenanchor.perception.edge_parser import EdgeUIAParser
+from tennenanchor.policies.nodes import ActionNode, ConditionNode, ExecutionContext, NodeStatus, safe_eval_expression
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +63,7 @@ def test_controller_resolve_normalized_coords_with_offset_window():
 def test_controller_resolve_normalized_coords_without_reference_rect():
     """Verifies is_normalized=True with reference_rect=None uses full screen metrics without TypeError."""
     ctrl = DesktopController()
-    with patch("actuation.controller.get_screen_metrics", return_value={"left": 0, "top": 0, "width": 1920, "height": 1080, "monitors": 1}):
+    with patch("tennenanchor.actuation.controller.get_screen_metrics", return_value={"left": 0, "top": 0, "width": 1920, "height": 1080, "monitors": 1}):
         coords = ctrl.resolve_coordinates(
             {"coordinates": {"x": 500, "y": 250, "is_normalized": True}},
             reference_rect=None,
@@ -360,8 +360,8 @@ def test_edge_parser_deduplicates_overlapping_unnamed_controls():
 
 def test_safety_blocks_alt_f4_when_foreground_protected_and_hwnd_none():
     """Regression: validate_target_action(None, 'hotkey', ['alt', 'f4']) must check foreground window."""
-    with patch("core.safety._get_effective_hwnd", return_value=5555), \
-         patch("core.safety.is_window_protected", return_value=True):
+    with patch("tennenanchor.core.safety._get_effective_hwnd", return_value=5555), \
+         patch("tennenanchor.core.safety.is_window_protected", return_value=True):
         safe, reason = validate_target_action(None, "hotkey", ["lalt", "f4"])
         assert safe is False
         assert "SAFETY_BLOCKED" in reason
@@ -383,7 +383,7 @@ def test_lifecycle_finds_minimized_window():
     broker = AppLifecycleBroker(controller=MagicMock())
     profile = AppProfile(app_id="notepad", name="Notepad", executable_patterns=["notepad.exe"])
 
-    with patch("core.lifecycle.user32") as mock_user32:
+    with patch("tennenanchor.core.lifecycle.user32") as mock_user32:
         mock_user32.IsWindowVisible.return_value = 1
         mock_user32.IsIconic.return_value = 1
         mock_user32.GetWindowTextLengthW.return_value = 18
@@ -409,7 +409,7 @@ def test_lifecycle_finds_minimized_window():
 
 def test_dpi_clamp_rect_to_screen():
     """Verifies maximized windows with -8px borders clamp cleanly inside virtual desktop bounds."""
-    with patch("core.dpi.get_screen_metrics", return_value={"left": 0, "top": 0, "width": 1920, "height": 1080, "monitors": 1}):
+    with patch("tennenanchor.core.dpi.get_screen_metrics", return_value={"left": 0, "top": 0, "width": 1920, "height": 1080, "monitors": 1}):
         clamped = clamp_rect_to_screen(-8, -8, 1936, 1096)
         assert clamped == {"left": 0, "top": 0, "width": 1920, "height": 1080}
 
@@ -637,7 +637,7 @@ def test_pipelined_adc_hierarchical_synthesis_and_drc(tmp_path: Path):
 
 def test_circuit_linter_native_sw_pinout_rotations():
     """Verifies CircuitLinter's sw symbol geometry matches LTspice native sw.asy across R0/R90/R180/R270."""
-    from core.circuit_linter import get_symbol_pins_and_bbox
+    from tennenanchor.core.circuit_linter import get_symbol_pins_and_bbox
 
     pins_r0, _ = get_symbol_pins_and_bbox("sw", 100, 100, "R0")
     assert {n: (px, py) for n, px, py in pins_r0} == {"A": (100, 116), "B": (100, 196), "NC+": (52, 180), "NC-": (52, 132)}

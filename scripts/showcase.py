@@ -36,15 +36,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from actuation.controller import DesktopController
-from core.app_ast import ProfileRegistry
-from core.circuit_builder import synthesize_circuit_topology
-from core.circuit_linter import CircuitLinter
-from core.dpi import init_dpi_awareness, get_screen_metrics
-from core.lifecycle import AppLifecycleBroker
-from core.playbook_runner import PlaybookRunner
-from core.recorder import WindowScopedRecorder
-from perception.edge_parser import EdgeUIAParser
+from tennenanchor.actuation.controller import DesktopController
+from tennenanchor.core.app_ast import ProfileRegistry
+from tennenanchor.core.circuit_builder import synthesize_circuit_topology
+from tennenanchor.core.circuit_linter import CircuitLinter
+from tennenanchor.core.dpi import init_dpi_awareness, get_screen_metrics
+from tennenanchor.core.lifecycle import AppLifecycleBroker
+from tennenanchor.core.playbook_runner import PlaybookRunner
+from tennenanchor.core.recorder import WindowScopedRecorder
+from tennenanchor.perception.edge_parser import EdgeUIAParser
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger("showcase")

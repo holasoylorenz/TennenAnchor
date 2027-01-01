@@ -26,13 +26,13 @@ HARNESS_ROOT = Path(__file__).resolve().parent.parent
 if str(HARNESS_ROOT) not in sys.path:
     sys.path.insert(0, str(HARNESS_ROOT))
 
-from core.app_ast import AppProfile, ProfileRegistry
-from core.circuit_builder import synthesize_circuit_topology
-from core.circuit_linter import CircuitLinter
-from core.dpi import clamp_rect_to_screen, ensure_interactive_desktop, is_desktop_locked
-from core.interruption_handler import UniversalDialogResolver
-from core.lifecycle import AppLifecycleBroker
-from core.playbook_runner import PlaybookRunner
+from tennenanchor.core.app_ast import AppProfile, ProfileRegistry
+from tennenanchor.core.circuit_builder import synthesize_circuit_topology
+from tennenanchor.core.circuit_linter import CircuitLinter
+from tennenanchor.core.dpi import clamp_rect_to_screen, ensure_interactive_desktop, is_desktop_locked
+from tennenanchor.core.interruption_handler import UniversalDialogResolver
+from tennenanchor.core.lifecycle import AppLifecycleBroker
+from tennenanchor.core.playbook_runner import PlaybookRunner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("record_github_assets")

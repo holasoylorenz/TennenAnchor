@@ -16,10 +16,10 @@ HARNESS_ROOT = Path(__file__).resolve().parent.parent
 if str(HARNESS_ROOT) not in sys.path:
     sys.path.insert(0, str(HARNESS_ROOT))
 
-from core.app_ast import ProfileRegistry
-from core.lifecycle import AppLifecycleBroker
-from core.playbook_runner import PlaybookRunner
-from core.recorder import WindowScopedRecorder
+from tennenanchor.core.app_ast import ProfileRegistry
+from tennenanchor.core.lifecycle import AppLifecycleBroker
+from tennenanchor.core.playbook_runner import PlaybookRunner
+from tennenanchor.core.recorder import WindowScopedRecorder
 from scripts.generate_ota_asc import generate_miller_ota_asc
 from scripts.run_ota_experiment import parse_ota_log
 

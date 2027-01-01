@@ -50,6 +50,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
+    "build>=1.0.0",
 ]
 recording = [
     "mss>=9.0.1",
@@ -62,15 +63,15 @@ Repository = "https://github.com/holasoylorenz/TennenAnchor.git"
 Issues = "https://github.com/holasoylorenz/TennenAnchor/issues"
 
 [project.scripts]
-tennenanchor = "harness:main"
-desktop-harness = "harness:main"
+tennenanchor = "tennenanchor.cli:main"
+tennenanchor-mcp = "tennenanchor.mcp_server:main"
+desktop-harness = "tennenanchor.cli:main"
 
-[tool.setuptools]
-packages = ["core", "actuation", "perception", "agent", "eda", "policies", "benchmarks"]
-py-modules = ["harness", "mcp_server"]
+[tool.setuptools.packages.find]
+include = ["tennenanchor*"]
 
 [tool.setuptools.package-data]
-"*" = ["knowledge/**/*.json"]
+tennenanchor = ["knowledge/*.json", "knowledge/**/*.json"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"

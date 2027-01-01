@@ -1,7 +1,7 @@
 """Unit tests for stdio JSON-RPC MCP server protocol compliance."""
 
 import pytest
-from mcp_server import process_json_rpc, TOOLS
+from tennenanchor.mcp_server import process_json_rpc, TOOLS
 
 
 def test_mcp_initialize():

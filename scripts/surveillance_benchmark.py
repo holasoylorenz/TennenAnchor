@@ -1,9 +1,8 @@
 """
 TennenAnchor Cross-Domain Surveillance & Bottleneck Benchmark Harness.
-Runs ordinary desktop automation tasks across 3 key domains:
+Runs ordinary desktop automation tasks across key domains:
 1. Windows Notepad: Window lifecycle, text buffer editing, and Win32 modal dialog handling (#32770).
-2. Google Chrome: Zero-typing physical hyperlink navigation, Chromium UIA crawl, and settle time.
-3. LTspice EDA: High-precision circuit synthesis, DRC linting, schematic loading, and simulation verification.
+2. LTspice EDA: High-precision circuit synthesis, DRC linting, schematic loading, and simulation verification.
 
 Measures microsecond-accurate latency, perception speed, token cost, and friction points.
 """
@@ -24,15 +23,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from actuation.controller import DesktopController
-from core.app_ast import ProfileRegistry
-from core.circuit_builder import synthesize_circuit_topology
-from core.circuit_linter import CircuitLinter, format_lint_report
-from core.dpi import init_dpi_awareness
-from core.interruption_handler import UniversalDialogResolver
-from core.lifecycle import AppLifecycleBroker
-from core.playbook_runner import PlaybookRunner
-from perception.edge_parser import EdgeUIAParser
+from tennenanchor.actuation.controller import DesktopController
+from tennenanchor.core.app_ast import ProfileRegistry
+from tennenanchor.core.circuit_builder import synthesize_circuit_topology
+from tennenanchor.core.circuit_linter import CircuitLinter, format_lint_report
+from tennenanchor.core.dpi import init_dpi_awareness
+from tennenanchor.core.interruption_handler import UniversalDialogResolver
+from tennenanchor.core.lifecycle import AppLifecycleBroker
+from tennenanchor.core.playbook_runner import PlaybookRunner
+from tennenanchor.perception.edge_parser import EdgeUIAParser
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger("surveillance_benchmark")
@@ -57,7 +56,7 @@ class SurveillanceBenchmark:
     # -------------------------------------------------------------------------
     def run_notepad_benchmark(self) -> Dict[str, Any]:
         print("\n" + "=" * 70)
-        print("  [BENCHMARK 1/3] WINDOWS NOTEPAD (Office / Document Domain)")
+        print("  [BENCHMARK 1/2] WINDOWS NOTEPAD (Office / Document Domain)")
         print("=" * 70)
 
         profile = self.registry.get("notepad")
@@ -137,45 +136,11 @@ class SurveillanceBenchmark:
         return telemetry
 
     # -------------------------------------------------------------------------
-    # BENCHMARK 2: CHROME WIKIRACE (Physical Click-Only Web Navigation)
-    # -------------------------------------------------------------------------
-    def run_chrome_wikirace_benchmark(self, max_hops: int = 1) -> Dict[str, Any]:
-        print("\n" + "=" * 70)
-        print(f"  [BENCHMARK 2/3] GOOGLE CHROME (Physical Click-Only Web Navigation, {max_hops} Hop)")
-        print("=" * 70)
-
-        from scripts.wikirace import WikiRacer
-        telemetry: Dict[str, Any] = {"domain": "chrome", "steps": {}, "bottlenecks": []}
-        t_total = time.perf_counter()
-
-        racer = WikiRacer()
-        racer.max_hops = max_hops
-
-        # Run 1-hop race from Python (programming language) -> Computer programming
-        res = racer.run(start_title="Python (programming language)", target_title="Computer programming")
-
-        total_ms = (time.perf_counter() - t_total) * 1000
-        telemetry["total_duration_ms"] = round(total_ms, 1)
-        telemetry["hops"] = res.get("hops", 0)
-        telemetry["trajectory"] = res.get("trajectory", [])
-        telemetry["cost_usd"] = res.get("total_cost_usd", 0.0)
-        telemetry["success"] = res.get("success", False)
-
-        print(f"  Chrome Navigation Completed in {total_ms / 1000:.2f}s.")
-        print(f"  Trajectory: {' -> '.join(telemetry['trajectory'])}")
-        print(f"  Total API Cost: ${telemetry['cost_usd']:.6f}")
-
-        if total_ms > 30000:
-            telemetry["bottlenecks"].append(f"Web render settle time high: total {total_ms / 1000:.1f}s")
-
-        return telemetry
-
-    # -------------------------------------------------------------------------
-    # BENCHMARK 3: LTSPICE EDA (Deterministic Synthesis & Closed-Loop Simulation)
+    # BENCHMARK 2: LTSPICE EDA (Deterministic Synthesis & Closed-Loop Simulation)
     # -------------------------------------------------------------------------
     def run_ltspice_benchmark(self) -> Dict[str, Any]:
         print("\n" + "=" * 70)
-        print("  [BENCHMARK 3/3] LTSPICE EDA (Synthesis, DRC Linting, Simulation)")
+        print("  [BENCHMARK 2/2] LTSPICE EDA (Synthesis, DRC Linting, Simulation)")
         print("=" * 70)
 
         telemetry: Dict[str, Any] = {"domain": "ltspice", "steps": {}, "bottlenecks": []}
@@ -247,7 +212,7 @@ class SurveillanceBenchmark:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="TennenAnchor Cross-Domain Surveillance & Benchmark")
-    parser.add_argument("--task", choices=["notepad", "chrome", "ltspice", "all"], default="all", help="Target benchmark task")
+    parser.add_argument("--task", choices=["notepad", "ltspice", "all"], default="all", help="Target benchmark task")
     args = parser.parse_args()
 
     bench = SurveillanceBenchmark()
@@ -264,13 +229,6 @@ def main() -> None:
         except Exception as e:
             logger.error("Notepad benchmark failed: %s", e)
             results["notepad"] = {"status": "error", "error": str(e)}
-
-    if args.task in ("chrome", "all"):
-        try:
-            results["chrome"] = bench.run_chrome_wikirace_benchmark(max_hops=1)
-        except Exception as e:
-            logger.error("Chrome benchmark failed: %s", e)
-            results["chrome"] = {"status": "error", "error": str(e)}
 
     if args.task in ("ltspice", "all"):
         try:

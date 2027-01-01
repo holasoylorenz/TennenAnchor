@@ -6,7 +6,7 @@ and graceful fallback handling.
 
 from unittest.mock import MagicMock, patch
 import pytest
-from core.interruption_handler import UniversalDialogResolver, DialogInfo, DialogButton
+from tennenanchor.core.interruption_handler import UniversalDialogResolver, DialogInfo, DialogButton
 
 
 class TestUniversalDialogResolver:

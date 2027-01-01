@@ -7,8 +7,8 @@ Manhattan channel routing, and design-rule verification with CircuitLinter.
 from pathlib import Path
 import pytest
 
-from eda.layout_solver import CircuitGraph, EmergentLayoutSolver
-from eda.circuit_linter import CircuitLinter
+from tennenanchor.eda.layout_solver import CircuitGraph, EmergentLayoutSolver
+from tennenanchor.eda.circuit_linter import CircuitLinter
 
 
 def test_layout_solver_rc_filter(tmp_path):

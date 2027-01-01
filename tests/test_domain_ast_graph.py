@@ -6,7 +6,7 @@ across all registered application domains (LTspice, Chrome, Word, Terminal).
 
 import pytest
 from pathlib import Path
-from core.app_ast import ProfileRegistry, AppProfile, AppState, AppRecipe, AppPredicate, RecipeStep
+from tennenanchor.core.app_ast import ProfileRegistry, AppProfile, AppState, AppRecipe, AppPredicate, RecipeStep
 
 
 @pytest.fixture

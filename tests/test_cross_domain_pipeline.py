@@ -7,13 +7,13 @@ DRC linting, and App-AST macro execution pathfinding with zero token overhead.
 import math
 import pytest
 from pathlib import Path
-from core.circuit_builder import (
+from tennenanchor.core.circuit_builder import (
     build_rc_filter_schematic,
     build_sallen_key_hpf_schematic,
     LTspiceSchematic,
 )
-from core.circuit_linter import CircuitLinter
-from core.app_ast import ProfileRegistry
+from tennenanchor.core.circuit_linter import CircuitLinter
+from tennenanchor.core.app_ast import ProfileRegistry
 
 
 class TestCrossDomainPipeline:

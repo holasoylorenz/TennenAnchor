@@ -6,16 +6,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from core.app_ast import AppProfile, AppRecipe, RecipeStep
-from core.circuit_builder import synthesize_circuit_topology
-from core.circuit_linter import CircuitLinter
-from core.dpi import is_desktop_locked
-from core.interruption_handler import UniversalDialogResolver
-from core.mcp_schemas import TOOLS
-from core.playbook_runner import PlaybookRunner
-from core.struggle_tracker import StruggleTracker
-from eda.schematic_ast import LTspiceSchematic
-from perception.screenshot_escalator import ScreenshotEscalator
+from tennenanchor.core.app_ast import AppProfile, AppRecipe, RecipeStep
+from tennenanchor.core.circuit_builder import synthesize_circuit_topology
+from tennenanchor.core.circuit_linter import CircuitLinter
+from tennenanchor.core.dpi import is_desktop_locked
+from tennenanchor.core.interruption_handler import UniversalDialogResolver
+from tennenanchor.core.mcp_schemas import TOOLS
+from tennenanchor.core.playbook_runner import PlaybookRunner
+from tennenanchor.core.struggle_tracker import StruggleTracker
+from tennenanchor.eda.schematic_ast import LTspiceSchematic
+from tennenanchor.perception.screenshot_escalator import ScreenshotEscalator
 
 
 def test_is_desktop_locked_detects_logonui():
@@ -47,7 +47,7 @@ def test_playbook_runner_and_escalator_fail_fast_when_desktop_locked(tmp_path: P
     mock_broker = MagicMock()
     runner = PlaybookRunner(controller=MagicMock(), parser=MagicMock(), tracker=tracker, broker=mock_broker)
 
-    with patch("core.playbook_runner.is_desktop_locked", return_value=True):
+    with patch("tennenanchor.core.playbook_runner.is_desktop_locked", return_value=True):
         res = runner.execute(profile, "open_schematic")
 
     assert res["status"] == "error"
@@ -57,7 +57,7 @@ def test_playbook_runner_and_escalator_fail_fast_when_desktop_locked(tmp_path: P
     assert tracker.get_events("ltspice") == []
 
     esc = ScreenshotEscalator()
-    with patch("perception.screenshot_escalator.is_desktop_locked", return_value=True):
+    with patch("tennenanchor.perception.screenshot_escalator.is_desktop_locked", return_value=True):
         cap = esc.capture(target="active_window")
     assert cap["status"] == "error"
     assert "DESKTOP_LOCKED" in cap["reason"]
@@ -73,8 +73,8 @@ def test_dismiss_stale_log_windows_closes_only_target_pid_log_window():
         104: (5000, "SPICE Error Log"),
     }
 
-    with patch("core.interruption_handler.user32") as mock_u32, \
-         patch("core.interruption_handler.win32gui.PostMessage") as mock_post:
+    with patch("tennenanchor.core.interruption_handler.user32") as mock_u32, \
+         patch("tennenanchor.core.interruption_handler.win32gui.PostMessage") as mock_post:
         mock_u32.IsWindowVisible.return_value = 1
 
         def _get_pid(hwnd, pid_ref):

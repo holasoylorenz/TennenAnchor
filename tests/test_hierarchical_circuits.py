@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from core.circuit_builder import (
+from tennenanchor.core.circuit_builder import (
     LTspiceSchematic,
     build_bandpass_filter_schematic,
     build_hierarchical_active_filter_schematic,
@@ -13,7 +13,7 @@ from core.circuit_builder import (
     build_wien_bridge_oscillator_schematic,
     synthesize_circuit_topology,
 )
-from core.circuit_linter import CircuitLinter, get_symbol_pins_and_bbox
+from tennenanchor.core.circuit_linter import CircuitLinter, get_symbol_pins_and_bbox
 
 
 def test_circuit_linter_full_rotations():

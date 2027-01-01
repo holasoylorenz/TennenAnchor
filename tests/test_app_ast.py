@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 import pytest
-from core.app_ast import AppPredicate, AppProfile, AppRecipe, AppState, ProfileRegistry, RecipeStep
+from tennenanchor.core.app_ast import AppPredicate, AppProfile, AppRecipe, AppState, ProfileRegistry, RecipeStep
 
 
 def test_app_predicate_evaluation():

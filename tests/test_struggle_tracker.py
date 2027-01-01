@@ -2,7 +2,7 @@
 
 from pathlib import Path
 import pytest
-from core.struggle_tracker import FrictionEvent, StruggleTracker
+from tennenanchor.core.struggle_tracker import FrictionEvent, StruggleTracker
 
 
 def test_struggle_tracker_record_and_deduplication(tmp_path: Path):

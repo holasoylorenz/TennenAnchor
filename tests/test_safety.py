@@ -2,7 +2,7 @@
 
 import os
 import pytest
-from core.safety import get_protected_pids, is_window_protected, validate_target_action
+from tennenanchor.core.safety import get_protected_pids, is_window_protected, validate_target_action
 
 
 def test_protected_pids():
@@ -31,7 +31,7 @@ def test_validate_target_action_safe_hotkeys():
 
 def test_classify_action_risk():
     """Verifies that actions are accurately classified into risk categories."""
-    from core.safety import ActionRiskLevel, classify_action_risk
+    from tennenanchor.core.safety import ActionRiskLevel, classify_action_risk
 
     # READ actions
     r_inspect = classify_action_risk("inspect")

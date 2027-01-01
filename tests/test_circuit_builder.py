@@ -6,7 +6,7 @@ symbol orientations, and circuit topology synthesis.
 
 import pytest
 from pathlib import Path
-from core.circuit_builder import (
+from tennenanchor.core.circuit_builder import (
     LTspiceSchematic,
     build_cmos_miller_ota_schematic,
     build_small_signal_miller_schematic,

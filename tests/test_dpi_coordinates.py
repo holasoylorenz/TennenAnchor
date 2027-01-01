@@ -1,7 +1,7 @@
 """Unit tests for DPI awareness and coordinate transformation."""
 
 import pytest
-from core.dpi import init_dpi_awareness, get_screen_metrics, transform_to_screen_coords, is_coordinate_within_screen
+from tennenanchor.core.dpi import init_dpi_awareness, get_screen_metrics, transform_to_screen_coords, is_coordinate_within_screen
 
 
 def test_dpi_initialization():
@@ -59,7 +59,7 @@ def test_multi_monitor_bounds_validation():
 
 def test_controller_smooth_click_out_of_bounds():
     """Verifies that DesktopController.smooth_glide_and_click rejects out-of-bounds coordinates."""
-    from actuation.controller import DesktopController
+    from tennenanchor.actuation.controller import DesktopController
     ctrl = DesktopController()
     res = ctrl.smooth_glide_and_click(999999, 999999)
     assert res["status"] == "error"

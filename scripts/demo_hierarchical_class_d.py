@@ -30,11 +30,11 @@ HARNESS_ROOT = Path(__file__).resolve().parent.parent
 if str(HARNESS_ROOT) not in sys.path:
     sys.path.insert(0, str(HARNESS_ROOT))
 
-from core.app_ast import ProfileRegistry
-from core.lifecycle import AppLifecycleBroker
-from core.playbook_runner import PlaybookRunner
-from core.recorder import WindowScopedRecorder
-from perception.edge_parser import EdgeUIAParser
+from tennenanchor.core.app_ast import ProfileRegistry
+from tennenanchor.core.lifecycle import AppLifecycleBroker
+from tennenanchor.core.playbook_runner import PlaybookRunner
+from tennenanchor.core.recorder import WindowScopedRecorder
+from tennenanchor.perception.edge_parser import EdgeUIAParser
 from scripts.generate_hierarchical_system import generate_hierarchical_system
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")

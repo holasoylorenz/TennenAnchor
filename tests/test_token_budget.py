@@ -5,7 +5,7 @@ under 1,500 cumulative prompt tokens using First-Mile Minimization and composite
 """
 
 import pytest
-from perception.edge_parser import EdgeUIAParser
+from tennenanchor.perception.edge_parser import EdgeUIAParser
 
 
 def test_15_step_token_budget_bound():

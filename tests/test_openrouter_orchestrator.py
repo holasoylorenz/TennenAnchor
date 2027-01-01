@@ -8,8 +8,8 @@ import json
 from unittest.mock import MagicMock, patch
 import pytest
 
-from agent.openrouter_client import OpenRouterClient
-from agent.orchestrator import MethodOrchestrator
+from tennenanchor.agent.openrouter_client import OpenRouterClient
+from tennenanchor.agent.orchestrator import MethodOrchestrator
 
 
 def _make_mock_http_response(payload: dict) -> MagicMock:
@@ -124,39 +124,4 @@ def test_method_orchestrator_end_to_end_mock(tmp_path):
     assert res["steps"][0]["step"] == "design_circuit"
     assert res["steps"][1]["step"] == "lint_circuit"
 
-
-def test_decide_action_and_stopping():
-    """Verifies that decide_action_and_stopping correctly bundles choice and noul questions into one request."""
-    client = OpenRouterClient(api_key="sk-or-mock-test-key")
-
-    mock_jev_resp = {
-        "answers": {
-            "is_goal_reached": {
-                "answer": False,
-                "confidence": 0.98,
-            },
-            "selected_action": {
-                "choice": "Computer science",
-                "confidence": 0.95,
-                "probabilities": {"Computer science": 0.95, "Programming language": 0.05},
-            },
-        },
-        "usage": {
-            "input_tokens": 180,
-            "output_tokens": 0,
-            "cost": 0.000035,
-        },
-    }
-
-    with patch.object(client, "call_jev", return_value=mock_jev_resp):
-        res = client.decide_action_and_stopping(
-            state={"current": "Python"},
-            choices={"Computer science": "Field of study", "Programming language": "Formal language"},
-            goal_description="Reach Computer science",
-        )
-
-    assert res["choice"] == "Computer science"
-    assert res["confidence"] == 0.95
-    assert res["is_goal_reached"] is False
-    assert res["cost_usd"] == 0.000035
 

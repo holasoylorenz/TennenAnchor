@@ -9,19 +9,19 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from actuation.controller import DesktopController
-from core.mcp_schemas import TOOLS
-from core.safety import validate_target_action
-import mcp_server
-from perception.edge_parser import EdgeUIAParser
-from policies.engine import PolicyEngine
-from policies.nodes import ConditionNode, ExecutionContext, NodeStatus
+from tennenanchor.actuation.controller import DesktopController
+from tennenanchor.core.mcp_schemas import TOOLS
+from tennenanchor.core.safety import validate_target_action
+import tennenanchor.mcp_server as mcp_server
+from tennenanchor.perception.edge_parser import EdgeUIAParser
+from tennenanchor.policies.engine import PolicyEngine
+from tennenanchor.policies.nodes import ConditionNode, ExecutionContext, NodeStatus
 
 
 def test_mcp_stdio_utf8_roundtrip_and_falsy_arguments():
     """Verifies UTF-8 stdin decoding (no CP1252 mojibake), falsy arguments -> -32602, and isError flags."""
     proc = subprocess.Popen(
-        [sys.executable, "mcp_server.py"],
+        [sys.executable, "-m", "tennenanchor.mcp_server"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -99,7 +99,7 @@ def test_mcp_is_error_classification_for_soft_errors_and_normal_states():
 
 def test_safety_blocks_string_keys_and_controller_rejects_non_list_keys():
     """Regression: string keys like 'alt+f4' must never bypass safety guards or iterate character-by-character."""
-    with patch("core.safety.is_window_protected", return_value=True):
+    with patch("tennenanchor.core.safety.is_window_protected", return_value=True):
         for bad_keys in ("alt+f4", "ALT + F4", ["alt+f4"], "ctrl+alt+del"):
             safe, reason = validate_target_action(12345, "hotkey", bad_keys)
             assert safe is False
@@ -107,7 +107,7 @@ def test_safety_blocks_string_keys_and_controller_rejects_non_list_keys():
 
     ctrl = DesktopController()
     with patch("pyautogui.hotkey") as mock_hotkey:
-        with patch("core.safety.is_window_protected", return_value=True):
+        with patch("tennenanchor.core.safety.is_window_protected", return_value=True):
             res_blocked = ctrl.execute_action("hotkey", {"keys": "alt+f4"}, target_hwnd=12345)
             assert res_blocked["status"] == "error"
             assert "SAFETY_BLOCKED" in res_blocked["error"]
@@ -213,7 +213,7 @@ def test_edge_parser_filters_off_window_controls():
     fake_auto.GetForegroundControl.return_value = win
     fake_auto.WalkControl.return_value = [(in_btn, 1), (out_btn, 1)]
 
-    with patch("perception.edge_parser.ensure_interactive_desktop"), \
+    with patch("tennenanchor.perception.edge_parser.ensure_interactive_desktop"), \
          patch.dict("sys.modules", {"uiautomation": fake_auto}):
         res = parser._crawl_foreground_window()
 
@@ -285,8 +285,11 @@ def test_policy_has_control_aliases_and_one_based_indexing():
     assert cond.tick(ExecutionContext(params={"index": 0}, controller=MagicMock(), parser=mock_parser)) == NodeStatus.FAILURE
     assert cond.tick(ExecutionContext(params={}, controller=MagicMock(), parser=mock_parser)) == NodeStatus.FAILURE
 
-    chrome_policy = json.loads(Path("knowledge/policies/chrome_switch_tab.json").read_text(encoding="utf-8"))
-    term_policy = json.loads(Path("knowledge/policies/terminal_switch_tab.json").read_text(encoding="utf-8"))
+    from tennenanchor.paths import get_bundled_policies_dir
+
+    policies_dir = get_bundled_policies_dir()
+    chrome_policy = json.loads((policies_dir / "chrome_switch_tab.json").read_text(encoding="utf-8"))
+    term_policy = json.loads((policies_dir / "terminal_switch_tab.json").read_text(encoding="utf-8"))
     assert chrome_policy["tree"]["children"][2]["children"][0]["predicate"]["one_based"] is True
     assert chrome_policy["tree"]["children"][2]["children"][1]["action"]["one_based"] is True
     assert term_policy["tree"]["children"][1]["children"][0]["action"]["one_based"] is True

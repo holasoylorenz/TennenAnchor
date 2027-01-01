@@ -4,8 +4,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
 
-from core.app_ast import AppProfile
-from core.lifecycle import AppLifecycleBroker
+from tennenanchor.core.app_ast import AppProfile
+from tennenanchor.core.lifecycle import AppLifecycleBroker
 
 
 def test_lifecycle_broker_resolves_executable_via_which(tmp_path: Path):
@@ -45,7 +45,7 @@ def test_lifecycle_broker_find_app_window_existing():
         executable_patterns=["XVIIx64.exe", "LTspice.exe"],
     )
 
-    with patch("core.lifecycle.user32") as mock_user32:
+    with patch("tennenanchor.core.lifecycle.user32") as mock_user32:
         mock_user32.IsWindowVisible.return_value = 1
         mock_user32.GetWindowTextLengthW.return_value = 28
 

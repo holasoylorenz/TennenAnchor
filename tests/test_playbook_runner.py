@@ -3,9 +3,9 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 import pytest
-from core.app_ast import AppPredicate, AppProfile, AppRecipe, AppState, RecipeStep
-from core.playbook_runner import PlaybookRunner
-from core.struggle_tracker import StruggleTracker
+from tennenanchor.core.app_ast import AppPredicate, AppProfile, AppRecipe, AppState, RecipeStep
+from tennenanchor.core.playbook_runner import PlaybookRunner
+from tennenanchor.core.struggle_tracker import StruggleTracker
 
 
 def test_playbook_runner_successful_execution(tmp_path: Path):

@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 import pytest
 
-from core.buffer_sync import BufferSyncManager
+from tennenanchor.core.buffer_sync import BufferSyncManager
 
 
 def test_compute_file_hash(tmp_path: Path):

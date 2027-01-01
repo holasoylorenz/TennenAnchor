@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-package:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run unit test suite
+        run: python -m pytest -v
+
+      - name: Build wheel and sdist
+        if: matrix.python-version == '3.12'
+        run: python -m build
+
+      - name: Verify wheel contents and entry points
+        if: matrix.python-version == '3.12'
+        shell: pwsh
+        run: |
+          $whl = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
+          python -c @"
+          import zipfile, sys
+          with zipfile.ZipFile(r'$whl') as zf:
+              names = set(zf.namelist())
+          required = [
+              'tennenanchor/__init__.py',
+              'tennenanchor/cli.py',
+              'tennenanchor/mcp_server.py',
+              'tennenanchor/knowledge/apps/ltspice.json',
+              'tennenanchor/knowledge/policies/chrome_switch_tab.json',
+          ]
+          missing = [r for r in required if r not in names]
+          if missing:
+              sys.exit(f'Missing required wheel files: {missing}')
+          forbidden_prefixes = ('core/', 'agent/', 'policies/', 'perception/', 'actuation/', 'eda/')
+          leaked = [n for n in names if n.startswith(forbidden_prefixes)]
+          if leaked:
+              sys.exit(f'Top-level namespace leak in wheel: {leaked[:5]}')
+          print(f'Wheel verified OK ({len(names)} entries).')
+          "@

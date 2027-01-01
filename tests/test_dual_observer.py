@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 import pytest
 
-from core.dual_observer import DualChannelObserver
+from tennenanchor.core.dual_observer import DualChannelObserver
 
 
 def test_dual_observer_observe_ui_tier1():

@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from PIL import Image
 
-from core.recorder import WindowScopedRecorder
+from tennenanchor.core.recorder import WindowScopedRecorder
 
 
 def test_recorder_status_thread_safety():

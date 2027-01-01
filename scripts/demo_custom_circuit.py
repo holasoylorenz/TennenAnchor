@@ -15,11 +15,11 @@ HARNESS_ROOT = Path(__file__).resolve().parent.parent
 if str(HARNESS_ROOT) not in sys.path:
     sys.path.insert(0, str(HARNESS_ROOT))
 
-from core.circuit_builder import LTspiceSchematic
-from core.app_ast import ProfileRegistry
-from core.lifecycle import AppLifecycleBroker
-from core.playbook_runner import PlaybookRunner
-from perception.edge_parser import EdgeUIAParser
+from tennenanchor.core.circuit_builder import LTspiceSchematic
+from tennenanchor.core.app_ast import ProfileRegistry
+from tennenanchor.core.lifecycle import AppLifecycleBroker
+from tennenanchor.core.playbook_runner import PlaybookRunner
+from tennenanchor.perception.edge_parser import EdgeUIAParser
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("demo_custom_circuit")
